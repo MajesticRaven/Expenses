@@ -56,15 +56,15 @@ The company card was previously inspected on an iPhone 15 Pro Max simulator with
 on October 14. Visual verification of the new date picker was unavailable because desktop
 screen capture failed. No remote SonarQube gate is configured.
 
-In **SP ZOO → Expenses → Add salary**, enter gross salary and your tax percentage.
-The expense shows **Зарплата после налога** and **Оставить на налог** separately.
+In **Company → Expenses → Add salary**, enter the gross salary and your tax percentage.
+The expense shows **Salary after tax** and **Reserve for tax** separately.
 Company expense totals reserve the entire gross amount. Poland income includes only net pay.
 The calculation uses the entered percentage; it does not calculate statutory Polish payroll contributions.
 
 Linked Poland income is derived from the company entry, so edits, deletions, category deletion,
 and restored backups cannot leave a stale duplicate. Tap the linked income to edit its source.
-Existing taxed salaries in Poland can be moved using **Перенести в sp. z o.o.**;
-the move saves both budgets together and preserves the net income without double counting.
+Use **Move to company** to move an existing taxed salary from the Poland budget.
+The move saves both budgets together and preserves the net income without double counting.
 For compatibility with existing backup files, salary `amount` stores net while `grossAmount`
 is used when totaling company expenses.
 

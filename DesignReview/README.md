@@ -1,130 +1,133 @@
-# Проверка Expenses — 16 сентября 2026
+# Expenses design review — September 16, 2026
 
-В проекте обновлены все экраны: Украина, Польша, SP ZOO, добавление и редактирование
-записей, зарплата, настройки, категории и выбор даты дохода. Удалены прежние
-самодельные кнопки, карточки настроек, поля ввода и обработчик свайпа категорий.
-Используются штатные TabView, NavigationStack, List, Form, Picker, Toggle и DatePicker.
+This review covered the Ukraine, Poland, and Company budgets, adding and editing
+entries, salaries, settings, categories, and income-date selection. The screens
+use standard SwiftUI components including `TabView`, `NavigationStack`, `List`, `Form`,
+`Picker`, `Toggle`, and `DatePicker`.
+This update replaced the custom buttons, settings cards, input fields, and
+category swipe handler.
 
-## Нижние вкладки в сборке 5
+## Bottom tabs in build 5
 
-Подписи заменены на «Бюджет ₴», «Бюджет zł» и «Компания».
-Используются штатные значки кошелька (`wallet.bifold`), банкноты (`banknote`)
-и портфеля (`briefcase`). Эти названия также показаны в заголовках и настройках.
-Подсказки связанной зарплаты и кнопка переноса используют те же понятные названия.
+The three tabs are **Budget ₴**, **Budget zł**, and **Company**. They use the
+wallet (`wallet.bifold`), banknote (`banknote`), and briefcase (`briefcase`)
+SF Symbols. Screen headings, settings, and linked salary prompts use the same
+names.
 
-Проверены сборки для симулятора iOS 27 и физического iPhone, а также отображение
-значков и полных подписей на iPhone 15 Pro Max. Изменение затрагивает подписи
-и значки; расчёты и формат сохранённых данных не менялись. Тесты сборки 4 ниже
-не запускались повторно для этого изменения оформления.
+The iOS 27 simulator build and physical iPhone build were checked. The icons
+and full labels were inspected on an iPhone 15 Pro Max. Build 5 changed the
+labels and icons. Calculations and the saved data format were unaffected.
+The build 4 tests below were last run before this appearance update.
 
-Обновление 1.1 (5) установлено на физический iPhone.
+Version 1.1 (5) was installed on a physical iPhone.
 
-[Новая панель вкладок](tabs-labels-ios27.png)
+[Updated tab bar](tabs-labels-ios27.png)
 
-## Что проверено
+## Verification summary
 
-| Область | Результат |
+| Area | Result |
 | --- | --- |
-| Главные экраны и связанная зарплата | Просмотр на iPhone 15 Pro Max / iOS 27; светлая и тёмная темы |
-| Редактор зарплаты, настройки, категории, дата | Сборка и просмотр отдельных экранов на iOS 27 |
-| Сохранение, миграции, импорт/экспорт, локальные копии, курсы, зарплата, настройки, решения синхронизации | 46 тестов проходят |
-| Сборка для физического iPhone | Подписанная Debug / SDK iOS 27 / arm64 собирается и установлена на iPhone |
-| Нажатия кнопок добавления и зарплаты | Автоматический проход на iPhone 15 Pro Max / iOS 27: добавление во всех вкладках, добавление зарплаты, перенос в компанию, открытие и сохранение связанной зарплаты; формы содержат поля, перенос не открывает редактор |
-| Конфигурация проекта, Info.plist, privacy manifest, entitlements | Проверка формата проходит |
-| Курсы НБУ и NBP | Реальные запросы возвращают корректные данные |
-| Физический iPhone | Подтверждены iPhone 15 Pro Max, iOS 27.0; установлена версия 1.1 (5) |
+| Main screens and linked salary | Inspected on iPhone 15 Pro Max with iOS 27 in light and dark mode |
+| Salary editor, settings, categories, and income date | Built and inspected individual screens on iOS 27 |
+| Persistence, migrations, import and export, local backups, exchange rates, salary, settings, and sync decisions | 46 tests passed |
+| Physical iPhone build | A signed Debug build for arm64 using the iOS 27 SDK was built and installed |
+| Add and salary buttons | Automated checks on iPhone 15 Pro Max with iOS 27 added entries on every tab, added a salary, moved it to Company directly from the list, and opened and saved the linked salary. The forms showed their fields. |
+| Project configuration, `Info.plist`, privacy manifest, and entitlements | Format checks passed |
+| NBU and NBP exchange rates | Live requests returned valid data |
+| Physical iPhone | Confirmed iPhone 15 Pro Max on iOS 27.0 with version 1.1 (5) installed |
 
-В этом проходе также исправлены закрытие формы даты при ошибке сохранения,
-обновление сведений о резервных копиях при открытии настроек и обрезанный заголовок
-выбора даты. Убрано неподтверждённое обещание создания копии перед удалением категории.
-В настройках показан номер версии и сборки.
+This pass fixed the income-date form closing after a save error, refreshed
+backup information when Settings opened, and corrected the truncated title in
+the date picker. The category deletion prompt now describes the deletion
+itself. Settings displays the app version and build number.
 
-## Исправление пустого окна в сборке 3
+## Blank sheet fix in build 3
 
-Бюджет, категория и черновик редактора теперь передаются одним состоянием окна.
-Удалён условный поиск категории по отдельно обновляемому бюджету, из-за которого
-окно открывалось без содержимого. Для кнопок добавления и переноса задан отдельный
-стиль в List, чтобы перенос не запускал редактирование соседней записи.
-Начальная валюта новой записи берётся из бюджета назначения.
+The budget, category, and draft entry now travel together as the sheet state.
+Previously, the category was looked up using a separate budget selection,
+which could open a blank sheet. Add and move buttons in lists use their
+own button style so moving a salary does not open a neighboring entry.
+New entries default to the destination budget's currency.
 
-Переходы и сохранение связанной зарплаты проверены через реальные нажатия XCUITest в отдельной временной копии
-проекта с другим bundle ID. В рабочий проект не добавлены тестовая маршрутизация,
-демонстрационные суммы или новый тестовый target.
+XCUITest verified navigation and saving a linked salary in a temporary copy
+with a separate bundle identifier. Test routing, sample amounts, and the
+temporary test target stayed in that copy.
 
-- [Добавление зарплаты](add-salary-buttons-ios27.png)
-- [Добавление в компании](add-business-buttons-ios27.png)
-- [Результат переноса зарплаты](salary-transferred-buttons-ios27.png)
-- [Редактирование связанной зарплаты](linked-salary-edit-buttons-ios27.png)
-- [Добавление в Польше](add-poland-buttons-ios27.png)
-- [Добавление в Украине](add-ukraine-buttons-ios27.png)
+- [Add a salary](add-salary-buttons-ios27.png)
+- [Add an entry in Company](add-business-buttons-ios27.png)
+- [Result of moving a salary](salary-transferred-buttons-ios27.png)
+- [Edit a linked salary](linked-salary-edit-buttons-ios27.png)
+- [Add an entry in Poland](add-poland-buttons-ios27.png)
+- [Add an entry in Ukraine](add-ukraine-buttons-ios27.png)
 
-## Превью
+## Screenshots
 
-Суммы демонстрационные: 10 000 PLN брутто, 12% налога, 8 800 PLN нетто и 1 200 PLN на налог.
-Данные пользователя на физическом iPhone не изменялись.
+These screenshots show the Russian interface with sample data. The example
+salary is PLN 10,000 gross, with a 12% tax rate, PLN 8,800 net, and PLN 1,200
+reserved for tax. Data on the physical iPhone was preserved.
 
-- [Компания, тёмная тема](company-dark.png)
-- [Компания, светлая тема](company-light.png)
-- [Польша](poland-dark.png)
-- [Редактор зарплаты](salary-editor-ios27.png)
-- [Настройки](settings-ios27.png)
-- [Категории](categories-ios27.png)
-- [Дата дохода](payday-ios27.png)
+- [Company in dark mode](company-dark.png)
+- [Company in light mode](company-light.png)
+- [Poland](poland-dark.png)
+- [Salary editor](salary-editor-ios27.png)
+- [Settings](settings-ios27.png)
+- [Categories](categories-ios27.png)
+- [Income date](payday-ios27.png)
 
-Основные экраны сняты в приложении. Для просмотра дополнительных форм использована
-отдельная временная сборка с другим bundle ID, открывающая нужную форму на старте.
-Эта маршрутизация и демонстрационные значения не включены в рабочий проект.
+The main screens were captured in the app. A temporary build with a separate
+bundle identifier opened the additional forms at launch for screenshots.
 
-## Проверка всех вкладок в сборке 4
+## Testing every tab in build 4
 
-Проверены реальные нажатия XCUITest на симуляторе iPhone 15 Pro Max / iOS 27.0.
-Каждый из перечисленных сценариев завершился успешно после исправления приложения
-и уточнения тестов для штатных окон iOS 27. Проверки выполнялись в отдельной
-временной копии с другим bundle ID и демонстрационными данными.
+XCUITest exercised the app on an iPhone 15 Pro Max simulator with iOS 27.0.
+All scenarios below passed after fixes to the app and updates to the tests for
+standard iOS 27 sheets. The tests used a temporary copy with a separate bundle
+identifier and sample data.
 
-| Вкладка или экран | Проверенные действия |
+| Tab or screen | Verified actions |
 | --- | --- |
-| Украина | Доход и расход: добавление с десятичной запятой, изменение, отмена, сохранение после перезапуска, удаление; выбор валюты и обновление курсов НБУ |
-| Польша | Те же операции с доходом и расходом; перенос прежней зарплаты в компанию без дублирования; открытие связанной зарплаты и обновление её нетто |
-| SP ZOO | Те же операции с прибылью и расходом; обновление курсов NBP, выбор валюты; добавление зарплаты, изменение имени, брутто и процента; раздельные суммы после налога и на налог; удаление источника убирает связанный доход в Польше |
-| Дата дохода в Украине и Польше | Открытие нажатием на пустую часть строки, смена месяца, выбор и сохранение дня, повторное открытие, выбор месяца и года, отмена, очистка и сохранение сегодняшней даты; число дней обновляется |
-| Категории во всех трёх вкладках | Создание категории расходов, запрет пустого имени, ошибка дубликата и её закрытие, отмена удаления нажатием вне системного окна, подтверждение удаления и исчезновение категории |
-| Настройки | Перестановка вкладок с сохранением открытого окна и выбранного бюджета, светлая тема, переключение языка, скрытие и возврат блока даты дохода |
-| Локальные копии и файлы | Создание копии и появление доступного восстановления; открытие и отмена системных окон импорта и экспорта без сообщения об ошибке |
+| Ukraine | Add income and expenses with a decimal comma, edit, cancel, save across restarts, delete, choose a currency, and refresh NBU rates |
+| Poland | Repeat the income and expense checks, move an existing salary to Company without duplication, open the linked salary, and update its net amount |
+| Company | Repeat the checks for profit and expenses, refresh NBP rates, choose a currency, add a salary, edit its name, gross amount, and tax rate, view net pay and the tax reserve separately, and remove linked income by deleting the source entry |
+| Income date in Ukraine and Poland | Open the picker by tapping the empty part of the row, navigate months, select and save a day, reopen, choose a month and year, cancel, clear the date, and save today. The remaining days updated. |
+| Categories on all three tabs | Create an expense category, reject an empty name, dismiss a duplicate-name alert, cancel deletion by tapping outside the system dialog, and confirm deletion |
+| Settings | Reorder tabs while keeping Settings open and preserving the selected budget, switch to light mode, change the language, and hide and show the income-date section |
+| Local backups and files | Create a backup and check that restore is available. Open and cancel the system import and export dialogs without an error. |
 
-Исправления сборки 4:
+### Fixes in build 4
 
-- Вся строка даты имеет область нажатия, включая промежуток между текстом и значком.
-  Раньше нажатие в этом промежутке не открывало календарь.
-- Режим налога выбранной зарплаты сохраняется при переименовании записи.
-  Раньше имя, отличное от «Зарплата», могло отключить поля брутто и процента.
-- Сообщение об ошибке открывает активное окно. Одновременное управление одним
-  сообщением из нескольких вкладок и формы больше не закрывает его преждевременно.
-- Настройки принадлежат общему экрану приложения. Перестановка вкладок сохраняет
-  окно настроек, а пересоздание TabView после изменения порядка устраняет пустой экран.
+- The entire income-date row responds to taps, including the space between the
+  text and the icon.
+- Renaming a salary preserves its tax mode and keeps the gross amount and tax
+  rate visible.
+- Error alerts appear on the active screen or sheet. A single presenter
+  prevents an alert from closing prematurely.
+- Settings belongs to the main app screen. Reordering tabs keeps Settings open
+  and rebuilds the tab view to avoid a blank screen.
 
-Все 46 существующих тестов проходят на итоговом коде: Xcode / SDK iOS 27,
-симулятор iOS 26.5. UI-сценарии выше выполнены на iOS 27.0. Итоговая подписанная
-сборка для физического iPhone также собирается успешно и установлена как обновление.
-Пользовательские суммы не использовались для демонстрационных UI-проверок.
+All 46 existing tests passed on the final code using Xcode with the iOS 27 SDK
+and an iOS 26.5 simulator. The UI scenarios above ran on iOS 27.0. The signed
+iPhone build also succeeded and was installed as an update. The UI checks used
+sample amounts.
 
-Снимки из успешных сценариев:
+### Screenshots from the successful scenarios
 
-- [Выбранная дата в Польше](calendar-selected-poland-ios27.png)
-- [Выбранная дата в Украине](calendar-selected-ukraine-ios27.png)
-- [Штатный выбор месяца и года](calendar-month-picker-ios27.png)
-- [Курсы и валюта компании](rates-company-ios27.png)
-- [Курсы и валюта Украины](rates-ukraine-ios27.png)
+- [Selected income date in Poland](calendar-selected-poland-ios27.png)
+- [Selected income date in Ukraine](calendar-selected-ukraine-ios27.png)
+- [System month and year picker](calendar-month-picker-ios27.png)
+- [Company exchange rates and currency](rates-company-ios27.png)
+- [Ukraine exchange rates and currency](rates-ukraine-ios27.png)
 
-## Ограничения проверки
+## Verification limits
 
-- Полный ручной проход с VoiceOver и всеми вариантами клавиатуры не выполнялся.
-  UI-действия проверены автоматическими нажатиями на симуляторе, а установка —
-  на физическом iPhone. Импорт и экспорт через реальные выбранные файлы в системном
-  окне не выполнялись; преобразование данных и восстановление покрыты существующими тестами.
-- Google Drive OAuth не настроен: в проекте параметры-заглушки, подключение отключено.
-  Реальный вход, загрузка и восстановление из облака не проверялись.
-- CloudKitSyncService не подключён к BudgetStore. Это не активный путь синхронизации.
-- Дополнительный источник USDC/UAH не настроен; такие суммы без курса исключаются
-  из итогов с предупреждением.
-- SonarQube и отдельный Swift-линтер в проекте не настроены; удалённый quality gate не запускался.
+- Automated UI tests ran in the simulator, and installation was checked on a
+  physical iPhone. Full manual coverage of VoiceOver, keyboard variants, and
+  importing or exporting through a live file picker was outside the review.
+  Existing tests cover data conversion and restoration.
+- Google Drive OAuth used placeholder settings in this build. Live sign-in,
+  upload, and restore were outside the review.
+- `CloudKitSyncService` was disconnected from `BudgetStore` in the reviewed build.
+- The optional USDC/UAH source was unconfigured in this build. The app showed a
+  warning and excluded USDC amounts from totals when it lacked a rate.
+- This review used Xcode checks and tests. The project had no SonarQube gate or
+  separate Swift linter.
