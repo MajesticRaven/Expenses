@@ -1,0 +1,22 @@
+Expenses 1.1 (4), 2026-09-16
+UI: iPhone 15 Pro Max simulator / iOS 27.0. Temporary review bundle.
+Unit tests: Xcode 27 / SDK iOS 27 / simulator iOS 26.5.
+Final successful scenario results (earlier runs included corrections to product and test navigation):
+
+Test Case '-[ButtonsReview.ButtonsReview testCompanyEntries]' passed (64.953 seconds).
+Test Case '-[ButtonsReview.ButtonsReview testPolandEntries]' passed (64.887 seconds).
+Test Case '-[ButtonsReview.ButtonsReview testSalaryWorkflow]' passed (35.204 seconds).
+Test Case '-[ButtonsReview.ButtonsReview testUkraineEntries]' passed (64.857 seconds).
+Test Case '-[ButtonsReview.ButtonsReview testCalendarWorkflow]' passed (57.461 seconds).
+Test Case '-[ButtonsReview.ButtonsReview testRatesAndCurrency]' passed (57.970 seconds).
+Test Case '-[ButtonsReview.ButtonsReview testPresentationRegression]' passed (29.431 seconds).
+Test Case '-[ButtonsReview.ButtonsReview testCategoriesAllTabs]' passed (91.954 seconds).
+Test Case '-[ButtonsReview.ButtonsReview testSettingsWorkflow]' passed (57.059 seconds).
+	 Executed 46 tests, with 0 failures (0 unexpected) in 1.416 (1.443) seconds
+	 Executed 46 tests, with 0 failures (0 unexpected) in 1.416 (1.443) seconds
+** TEST SUCCEEDED **
+
+Physical build: BUILD SUCCEEDED (signed Debug / arm64 / SDK iOS 27).
+Installation: devicectl reported that Expenses installed successfully.
+Installed app source bundle version: 1.1 (4).
+No production test fixture or new test target was added.

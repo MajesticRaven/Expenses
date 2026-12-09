@@ -1,0 +1,46 @@
+# macOS
+.DS_Store
+
+# Xcode and Swift Package Manager
+xcuserdata/
+*.xcuserstate
+DerivedData/
+[Bb]uild/
+.build/
+.swiftpm/xcode/package.xcworkspace/xcuserdata/
+
+# Compiled products, distributions, and symbols
+*.app/
+*.appex/
+*.xctest/
+*.framework/
+*.xcframework/
+*.swiftmodule/
+*.xcarchive/
+*.ipa
+*.dSYM/
+*.dSYM.zip
+*.dmg
+*.pkg
+
+# Test results, coverage, and build logs
+*.xcresult/
+*.xcactivitylog
+*.xctestrun
+*.profraw
+*.profdata
+*.gcda
+*.gcno
+*.log
+
+# Local signing, credentials, and budget data
+*.mobileprovision
+*.provisionprofile
+*.p12
+*.p8
+# Private build settings, including the bundle ID and Apple signing team.
+.env
+.env.*
+!.env.example
+budgets.json
+*.expenses-backup.json
