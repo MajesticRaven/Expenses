@@ -30,8 +30,19 @@ final class BudgetStore: ObservableObject {
 
     @Published private(set) var budgets: [BudgetModel] {
         didSet {
-            cachedMetrics.removeAll(keepingCapacity: true)
-            cachedBusinessSalaries = nil
+            // Every budget can use rates from any tab. Only Poland also depends on
+            // another tab's entries, through the company's linked net salaries.
+            if oldValue.compactMap(\.exchangePanel) != budgets.compactMap(\.exchangePanel) {
+                cachedRateBook = nil
+                cachedMetrics.removeAll(keepingCapacity: true)
+            }
+            for budget in budgets where oldValue.first(where: { $0.id == budget.id }) != budget {
+                cachedMetrics[budget.id] = nil
+                if budget.id == .business {
+                    cachedBusinessSalaries = nil
+                    cachedMetrics[.poland] = nil
+                }
+            }
         }
     }
     @Published private(set) var selectedBudgetID: BudgetID
@@ -65,9 +76,17 @@ final class BudgetStore: ObservableObject {
     private let calendar: Calendar
     private var cachedMetrics: [BudgetID: (day: Date, metrics: BudgetMetrics)] = [:]
     private var cachedBusinessSalaries: [BudgetEntry]?
+    private var cachedRateBook: ExchangeRateBook?
+
+    private var rateBook: ExchangeRateBook {
+        if let cachedRateBook { return cachedRateBook }
+        let book = ExchangeRateBook(budgets: budgets)
+        cachedRateBook = book
+        return book
+    }
 
     private var lastLocalChangeAt: Date
-    private var contentRevision: UInt64 = 0
+    private(set) var contentRevision: UInt64 = 0
     private var lastGoogleDriveStateFingerprint: String?
     private var lastFolderSyncFingerprint: String?
     private var pendingLocalBackupTask: Task<Void, Never>?
@@ -320,7 +339,11 @@ final class BudgetStore: ObservableObject {
         restoreLocalBackup(snapshotID: nil)
     }
 
-    func restoreLocalBackup(snapshotID: String?) {
+    func restoreLocalBackup(snapshotID: String?, expectedRevision: UInt64? = nil) {
+        guard expectedRevision == nil || expectedRevision == contentRevision else {
+            showLocalRestoreRaceAlert()
+            return
+        }
         let revision = contentRevision
         Task { [weak self] in
             guard let self = self else { return }
@@ -377,7 +400,11 @@ final class BudgetStore: ObservableObject {
         }
     }
 
-    func restoreImportedBackup(_ backup: AppBackupEnvelope) {
+    func restoreImportedBackup(_ backup: AppBackupEnvelope, expectedRevision: UInt64? = nil) {
+        guard expectedRevision == nil || expectedRevision == contentRevision else {
+            showLocalRestoreRaceAlert()
+            return
+        }
         let revision = contentRevision
         Task { [weak self] in
             guard let self = self else { return }
@@ -476,7 +503,7 @@ final class BudgetStore: ObservableObject {
     }
 
     func appliedExchangePanel(for panel: ExchangePanel) -> ExchangePanel {
-        ExchangeRateBook(budgets: budgets).appliedPanel(panel)
+        rateBook.appliedPanel(panel)
     }
 
     @discardableResult
@@ -524,7 +551,6 @@ final class BudgetStore: ObservableObject {
     }
 
     func metrics(for budget: BudgetModel) -> BudgetMetrics {
-        let rateBook = ExchangeRateBook(budgets: budgets)
         let income = totalAmount(for: budget, kind: .income, using: rateBook)
         let expenses = totalAmount(for: budget, kind: .expense, using: rateBook)
         let balance = income.amount - expenses.amount
@@ -888,38 +914,65 @@ final class BudgetStore: ObservableObject {
     }
 
     func refreshRates(for budgetID: BudgetID, silently: Bool = false) async {
-        guard !needsStorageRecovery, let panel = mutableBudget(for: budgetID)?.exchangePanel,
-              !refreshingBudgets.contains(budgetID) else {
+        guard let panel = mutableBudget(for: budgetID)?.exchangePanel else { return }
+        await refreshRates([budgetID: panel], silently: silently)
+    }
+
+    func refreshStaleRates(now: Date = Date()) async {
+        var requests: [BudgetID: ExchangePanel] = [:]
+        for budget in budgets {
+            if let panel = budget.exchangePanel, panel.needsRefresh(at: now) {
+                requests[budget.id] = panel
+            }
+        }
+        await refreshRates(requests, silently: true)
+    }
+
+    private func refreshRates(_ panels: [BudgetID: ExchangePanel], silently: Bool) async {
+        let requests = panels.filter { !refreshingBudgets.contains($0.key) }
+        guard !needsStorageRecovery, !requests.isEmpty, !Task.isCancelled else { return }
+        refreshingBudgets.formUnion(requests.keys)
+        defer { refreshingBudgets.subtract(requests.keys) }
+
+        let service = exchangeRateService
+        typealias Result = (BudgetID, ExchangeRateService.Update?)
+        let updates = await withTaskGroup(of: Result.self) { group in
+            for (id, panel) in requests {
+                group.addTask {
+                    let result = try? await service.fetchUpdate(for: panel.provider, allowingCachedNBP: silently)
+                    return (id, result)
+                }
+            }
+            var successful: [BudgetID: ExchangeRateService.Update] = [:]
+            for await (id, update) in group { successful[id] = update }
+            return successful
+        }
+        guard !Task.isCancelled, !needsStorageRecovery else { return }
+        if updates.isEmpty {
+            if !silently {
+                alertState = AppAlertState(title: ui.text("ratesRefreshFailedTitle"),
+                                           message: ui.text("ratesRefreshFailedMessage"))
+            }
             return
         }
 
-        refreshingBudgets.insert(budgetID)
-        defer { refreshingBudgets.remove(budgetID) }
-
-        do {
-            let update = try await exchangeRateService.fetchUpdate(
-                for: panel.provider, allowingCachedNBP: silently
-            )
-            guard !Task.isCancelled, var currentBudget = mutableBudget(for: budgetID),
-                  let currentPanel = currentBudget.exchangePanel, currentPanel == panel else {
-                return
-            }
-
-            currentBudget.exchangePanel = update.applying(to: currentPanel)
-            guard replaceBudget(currentBudget, markSyncDirty: false) else { return }
-            if !silently, let source = update.unavailableSource {
-                alertState = AppAlertState(
-                    title: ui.text("partialRateRefreshTitle"),
-                    message: ui.text("partialRateRefreshMessage", String(describing: source))
-                )
-            }
-        } catch {
-            if !silently && !Task.isCancelled {
-                alertState = AppAlertState(
-                    title: ui.text("ratesRefreshFailedTitle"),
-                    message: ui.text("ratesRefreshFailedMessage")
-                )
-            }
+        // Merge into the current entries, not the snapshot taken before the requests.
+        // A restore may also have replaced the panel while the network was busy.
+        var candidate = budgets
+        for index in candidate.indices {
+            let id = candidate[index].id
+            guard let update = updates[id], let original = requests[id],
+                  candidate[index].exchangePanel == original else { continue }
+            candidate[index].exchangePanel = update.applying(to: original)
+        }
+        if candidate != budgets {
+            guard persist(candidate) else { return }
+            budgets = candidate
+            scheduleAutomaticLocalBackup()
+        }
+        if !silently, let source = updates.values.first?.unavailableSource {
+            alertState = AppAlertState(title: ui.text("partialRateRefreshTitle"),
+                                       message: ui.text("partialRateRefreshMessage", source))
         }
     }
 
@@ -936,29 +989,9 @@ final class BudgetStore: ObservableObject {
             return
         }
 
+        async let rates: Void = refreshStaleRates()
         await syncWithFolder()
-
-        guard !Task.isCancelled else { return }
-        let now = Date()
-        let rateRefreshCutoff = now.addingTimeInterval(-15 * 60)
-        let staleBudgetIDs = budgets.compactMap { budget -> BudgetID? in
-            guard let panel = budget.exchangePanel else {
-                return nil
-            }
-            if !panel.quotes.isEmpty, let updatedAt = panel.updatedAt,
-               (rateRefreshCutoff...now).contains(updatedAt) {
-                return nil
-            }
-            return budget.id
-        }
-        await withTaskGroup(of: Void.self) { group in
-            for budgetID in staleBudgetIDs {
-                group.addTask { @MainActor in
-                    guard !Task.isCancelled else { return }
-                    await self.refreshRates(for: budgetID, silently: true)
-                }
-            }
-        }
+        await rates
     }
 
     private func reloadPrimaryIfAvailable() -> Bool {
@@ -1067,7 +1100,7 @@ final class BudgetStore: ObservableObject {
     }
 
     @discardableResult
-    private func replaceBudget(_ budget: BudgetModel, markSyncDirty: Bool = true) -> Bool {
+    private func replaceBudget(_ budget: BudgetModel) -> Bool {
         guard let index = budgets.firstIndex(where: { $0.id == budget.id }) else { return false }
         guard budgets[index] != budget else { return true }
         let removedSections = budget.sections.count < budgets[index].sections.count
@@ -1077,11 +1110,7 @@ final class BudgetStore: ObservableObject {
         budgets = updatedBudgets
         if removedSections { normalizeSettingsIfNeeded() }
 
-        if markSyncDirty {
-            markLocalStateChanged()
-        } else {
-            scheduleAutomaticLocalBackup()
-        }
+        markLocalStateChanged()
 
         return true
     }
@@ -1878,10 +1907,8 @@ final class BudgetStore: ObservableObject {
         pendingLocalBackupTask?.cancel()
         localBackupGeneration += 1
         let generation = localBackupGeneration
-        let envelope = makeLocalBackupEnvelope()
 
         pendingLocalBackupTask = Task { [weak self] in
-            guard let self = self else { return }
             if !immediate {
                 do {
                     try await Task.sleep(nanoseconds: Self.localBackupDebounceNanoseconds)
@@ -1889,16 +1916,22 @@ final class BudgetStore: ObservableObject {
                     return
                 }
             }
-            guard !Task.isCancelled else { return }
-
+            guard !Task.isCancelled, let self, generation == self.localBackupGeneration else { return }
+            let envelope = self.makeLocalBackupEnvelope()
             do {
                 _ = try await self.localBackupService.saveAutomaticBackupAsync(envelope)
                 guard !Task.isCancelled, generation == self.localBackupGeneration else { return }
 
-                if refreshesMetadataOnCompletion || self.isBackupMetadataVisible {
+                if self.isBackupMetadataVisible {
                     let metadata = try await self.localBackupService.metadataAsync()
                     guard !Task.isCancelled, generation == self.localBackupGeneration else { return }
                     self.applyLocalBackupMetadata(metadata)
+                } else if refreshesMetadataOnCompletion {
+                    // The dashboard never lists history. Reading capture dates on a cold
+                    // start would scan up to 30 full JSON files on the backup queue.
+                    let date = try await self.localBackupService.latestRestoreDateAsync()
+                    guard !Task.isCancelled, generation == self.localBackupGeneration else { return }
+                    self.lastLocalBackupAt = date
                 }
                 self.pendingLocalBackupTask = nil
             } catch {
@@ -2091,8 +2124,10 @@ final class BudgetStore: ObservableObject {
     private static func loadSettings(from userDefaults: UserDefaults, backups: LocalBackupService,
                                      primaryExists: Bool) -> AppSettings? {
         guard let stored = userDefaults.object(forKey: Self.settingsKey) else {
-            // On an existing installation a backup may be the only copy of the manual withdrawal total.
-            if primaryExists, (try? backups.hasStoredBackups()) == true { return nil }
+            // Version 4 installs always persist settings. A temporarily inaccessible
+            // backup may still be the only copy of the manual withdrawal total.
+            let expectsSettings = userDefaults.integer(forKey: storageVersionKey) >= 4
+            if primaryExists, expectsSettings || (try? backups.hasStoredBackups()) == true { return nil }
             return AppSettings()
         }
         guard let data = stored as? Data, let decoded = try? JSONDecoder().decode(AppSettings.self, from: data),

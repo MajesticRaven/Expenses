@@ -48,6 +48,55 @@ final class BudgetPersistenceTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: url), savedData)
     }
 
+    func testIncrementalValidationRechecksIDsAmountsAndSectionPolicy() throws {
+        let url = temporaryDirectory.appendingPathComponent("budgets.json")
+        let storage = BudgetPersistence(storageURL: url)
+        var budgets = SeedData.defaultBudgets
+        let salary = BudgetEntry(name: "Salary", amount: 90, currency: .pln,
+                                 grossAmount: 100, taxPercent: 10, taxAmount: 10)
+        budgets[1].sections[0].items = [salary]
+        budgets[2].sections[1].items = [BudgetEntry(name: "Rent", amount: 25, currency: .pln)]
+        try storage.saveBudgets(budgets)
+        let original = try Data(contentsOf: url)
+        var invalid = budgets
+        invalid[2].sections[1].items[0].id = salary.id
+        XCTAssertThrowsError(try storage.saveBudgets(invalid))
+        invalid = budgets
+        invalid[1].sections[0].allowedCurrencies = [.eur]
+        XCTAssertThrowsError(try storage.saveBudgets(invalid))
+        invalid = budgets
+        invalid[1].sections[0].kind = .expense
+        XCTAssertThrowsError(try storage.saveBudgets(invalid))
+        invalid = budgets
+        invalid[1].sections[0].items[0].taxAmount = 20
+        XCTAssertThrowsError(try storage.saveBudgets(invalid))
+        XCTAssertEqual(try Data(contentsOf: url), original)
+
+        budgets[2].sections[1].items[0].amount = 32
+        try storage.saveBudgets(budgets)
+        guard case let .loaded(saved) = storage.loadBudgets() else { return XCTFail("Expected valid retry") }
+        XCTAssertEqual(saved, budgets)
+    }
+
+    @MainActor
+    func testMissingSettingsDoNotResetExistingInstallationWhenBackupStorageIsUnavailable() throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let storage = BudgetPersistence(storageURL: temporaryDirectory.appendingPathComponent("budgets.json"))
+        try storage.saveBudgets(SeedData.defaultBudgets)
+        defaults.set(4, forKey: "storageVersion")
+        let blocked = temporaryDirectory.appendingPathComponent("Backups")
+        try Data().write(to: blocked)
+        let store = BudgetStore(persistence: storage, localBackupService: LocalBackupService(directoryURL: blocked),
+                                userDefaults: defaults)
+        XCTAssertTrue(store.needsSettingsRecovery)
+        XCTAssertNil(defaults.object(forKey: "appSettings"))
+        store.resetUnreadableSettings()
+        XCTAssertFalse(store.needsStorageRecovery)
+        XCTAssertNotNil(defaults.data(forKey: "appSettings"))
+    }
+
     func testValidBudgetsRoundTrip() throws {
         let url = temporaryDirectory.appendingPathComponent("budgets.json")
         let persistence = BudgetPersistence(storageURL: url)
@@ -69,6 +118,22 @@ final class BudgetPersistenceTests: XCTestCase {
         } else {
             XCTFail("A rejected oversized write must preserve the saved budgets")
         }
+    }
+
+    func testOlderUnusableQuoteDoesNotLockTheBudgetOrRemoveValidRates() throws {
+        let url = temporaryDirectory.appendingPathComponent("budgets.json")
+        var budgets = SeedData.defaultBudgets
+        let valid = ExchangeQuote(title: "USD", sourceCurrency: .usd, targetCurrency: .uah, value: 42)
+        let unusable = ExchangeQuote(title: "EUR", sourceCurrency: .eur, targetCurrency: .uah, value: 1e200)
+        budgets[0].exchangePanel?.quotes = [valid, unusable]
+        budgets[0].sections[0].items = [BudgetEntry(name: "Deposit", amount: 25, currency: .usd)]
+        try JSONEncoder().encode(budgets).write(to: url)
+        let storage = BudgetPersistence(storageURL: url)
+        guard case let .loaded(saved) = storage.loadBudgets() else { return XCTFail("Budget must remain accessible") }
+        budgets[0].exchangePanel?.quotes = [valid]
+        XCTAssertEqual(saved, budgets)
+        try storage.saveBudgets(saved)
+        XCTAssertEqual(try JSONDecoder().decode([BudgetModel].self, from: Data(contentsOf: url)), budgets)
     }
 
     func testIncrementalSaveKeepsFileOrderAndRollsBackAnOversizedCombinedWrite() throws {
@@ -95,6 +160,39 @@ final class BudgetPersistenceTests: XCTestCase {
         budgets[0].sections[0].items = [BudgetEntry(name: "After retry", amount: 12, currency: .usd)]
         try persistence.saveBudgets(budgets)
         XCTAssertEqual(try decoder.decode([BudgetModel].self, from: Data(contentsOf: url)), budgets)
+    }
+
+    func testIncrementalJSONMatchesFullDecodeAcrossChunkBoundariesAndReordering() throws {
+        let url = temporaryDirectory.appendingPathComponent("budgets.json")
+        let storage = BudgetPersistence(storageURL: url)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let tricky = #"{"items":[],"title":"Привет"}"#
+        var budgets = SeedData.defaultBudgets
+        budgets[0].title = tricky
+        budgets[0].sections[0].title = tricky
+        budgets[0].sections[0].items = (0..<513).map {
+            BudgetEntry(name: "\(tricky) \($0)", amount: Double($0 + 1), currency: .uah)
+        }
+        budgets[1].sections[1].items = [BudgetEntry(name: tricky, amount: 10, currency: .pln)]
+        func check() throws {
+            try storage.saveBudgets(budgets)
+            XCTAssertEqual(try decoder.decode([BudgetModel].self, from: Data(contentsOf: url)), budgets)
+        }
+        try check()
+        budgets[0].sections[0].items[255].amount = 999
+        budgets[0].sections[0].items[256].name = "Edited"
+        budgets[0].sections[0].items.removeLast()
+        try check()
+        budgets[0].sections[0].items.removeLast()
+        try check()
+        budgets[0].sections[0].items.insert(BudgetEntry(name: "New", amount: 17, currency: .uah), at: 1)
+        budgets[0].sections.reverse()
+        budgets.reverse()
+        try check()
+        budgets[1].sections[1].items.removeAll()
+        budgets[2].sections[1].items.removeFirst()
+        try check()
     }
 
     func testPrimaryAtStorageLimitCanBeBackedUpExportedAndReadBack() throws {

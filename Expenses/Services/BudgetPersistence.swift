@@ -34,16 +34,17 @@ final class BudgetPersistence {
 
     private let explicitStorageURL: URL?
     private let fileManager: FileManager
-    private let saveLock = NSLock()
-
-    private struct EncodedBudget {
-        let model: BudgetModel
-        let json: Data
-    }
+    private let storageLock = NSLock()
 
     // A single version of at most three budgets. Models share their section and entry arrays
     // with the store until those arrays are edited.
-    private var lastSaved: [EncodedBudget] = []
+    private var lastValidated: LocalBackupService.ValidatedBudgets?
+    private static let chunkSize = 256
+    private struct EncodedItems {
+        let entries: [BudgetEntry]
+        let blocks: [Data]
+    }
+    private var encodedItems: [UUID: EncodedItems] = [:]
 
     private let encoder: JSONEncoder = {
         let encoder = JSONEncoder()
@@ -63,16 +64,28 @@ final class BudgetPersistence {
     }
 
     func loadBudgets() -> LoadResult {
+        storageLock.lock()
+        defer { storageLock.unlock() }
         guard let url = storageURL() else {
             return .failed(PersistenceFailure(url: nil, underlyingError: StorageError.storageUnavailable, backupURL: nil))
         }
 
         do {
             let data = try LocalBackupService.readBackupData(at: url, maximumSize: Self.maximumStorageSize)
-            let budgets = try decoder.decode([BudgetModel].self, from: data)
-            guard LocalBackupService.hasValidBudgets(budgets) else {
+            var budgets = try decoder.decode([BudgetModel].self, from: data)
+            // Older versions accepted positive finite quotes outside Decimal's range.
+            // These are replaceable cache entries, not a reason to block access to the ledger.
+            for index in budgets.indices {
+                budgets[index].exchangePanel?.quotes.removeAll { quote in
+                    quote.value.isFinite && quote.value > 0 && (1 / quote.value).isFinite
+                        && !ExchangeQuote.isUsableRate(quote.value)
+                }
+            }
+            guard let validated = LocalBackupService.ValidatedBudgets(budgets) else {
                 throw LocalBackupService.BackupError.invalidContents
             }
+            lastValidated = validated
+            encodedItems.removeAll()
             return .loaded(budgets)
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
             return .missing
@@ -84,9 +97,9 @@ final class BudgetPersistence {
 
     func saveBudgets(_ budgets: [BudgetModel]) throws {
         guard let url = storageURL() else { throw StorageError.storageUnavailable }
-        saveLock.lock()
-        defer { saveLock.unlock() }
-        guard LocalBackupService.hasValidBudgets(budgets) else {
+        storageLock.lock()
+        defer { storageLock.unlock() }
+        guard let validated = LocalBackupService.ValidatedBudgets(budgets, previous: lastValidated) else {
             throw LocalBackupService.BackupError.invalidContents
         }
 
@@ -96,31 +109,72 @@ final class BudgetPersistence {
             attributes: nil
         )
 
-        // The on-disk format is still an ordinary JSON array. Encode only the objects
-        // that changed and count every delimiter toward the limit before joining them.
-        var byteCount = budgets.count + 1
-        let fragments = try budgets.map { budget in
-            let fragment: EncodedBudget
-            if let cached = lastSaved.first(where: { $0.model == budget }) {
-                fragment = cached
-            } else {
-                fragment = EncodedBudget(model: budget, json: try encoder.encode(budget))
+        var chunks: [UUID: EncodedItems] = [:]
+        let data = try encodeBudgets(budgets, chunks: &chunks)
+        guard data.count <= Self.maximumStorageSize else { throw LocalBackupService.BackupError.fileTooLarge }
+        try data.write(to: url, options: [.atomic, .completeFileProtection])
+        lastValidated = validated
+        encodedItems = chunks
+    }
+
+    private func encodeBudgets(_ budgets: [BudgetModel], chunks: inout [UUID: EncodedItems]) throws -> Data {
+        let sections = budgets.flatMap(\.sections)
+        if sections.reduce(0, { $0 + $1.items.count }) < Self.chunkSize {
+            return try encoder.encode(budgets)
+        }
+
+        // Let Codable own the schema and escaping. Each section has exactly one empty
+        // items array in the template. Quoted user text cannot match this unescaped key.
+        var template = budgets
+        for i in template.indices {
+            for j in template[i].sections.indices { template[i].sections[j].items = [] }
+        }
+        let header = try encoder.encode(template)
+        guard header.count <= Self.maximumStorageSize else { throw LocalBackupService.BackupError.fileTooLarge }
+        let marker = Data(#""items":[]"#.utf8)
+        let slots = header.ranges(of: marker)
+        guard slots.count == sections.count else {
+            // A change in the encoder's whitespace or layout must never lose records.
+            return try encoder.encode(budgets)
+        }
+        var data = Data()
+        var position = header.startIndex
+        for (section, slot) in zip(sections, slots) {
+            let end = slot.upperBound - 1
+            data.append(header[position..<end])
+            position = end
+            if !section.items.isEmpty {
+                chunks[section.id] = try appendItems(of: section, to: &data)
             }
-            byteCount += fragment.json.count
-            guard byteCount <= Self.maximumStorageSize else {
+        }
+        data.append(header[position...])
+        return data
+    }
+
+    private func appendItems(of section: BudgetSection, to data: inout Data) throws -> EncodedItems {
+        let items = section.items
+        let previous = encodedItems[section.id]
+        var blocks: [Data] = []
+        for start in stride(from: 0, to: items.count, by: Self.chunkSize) {
+            let range = start..<min(start + Self.chunkSize, items.count)
+            let index = start / Self.chunkSize
+            let block: Data
+            if let previous, index < previous.blocks.count,
+               range.upperBound == min(start + Self.chunkSize, previous.entries.count),
+               previous.entries[range] == items[range] {
+                block = previous.blocks[index]
+            } else {
+                block = try encoder.encode(Array(items[range]))
+            }
+            if start > 0 { data.append(UInt8(ascii: ",")) }
+            guard data.count + block.count - 2 <= Self.maximumStorageSize else {
                 throw LocalBackupService.BackupError.fileTooLarge
             }
-            return fragment
+            // The template supplies the enclosing brackets for each section.
+            data.append(block.dropFirst().dropLast())
+            blocks.append(block)
         }
-        var data = Data(capacity: byteCount)
-        data.append(UInt8(ascii: "["))
-        for (index, fragment) in fragments.enumerated() {
-            if index > 0 { data.append(UInt8(ascii: ",")) }
-            data.append(fragment.json)
-        }
-        data.append(UInt8(ascii: "]"))
-        try data.write(to: url, options: [.atomic, .completeFileProtection])
-        lastSaved = fragments
+        return EncodedItems(entries: items, blocks: blocks)
     }
 
     func saveSnapshot(_ data: Data, prefix: String) throws -> URL? {

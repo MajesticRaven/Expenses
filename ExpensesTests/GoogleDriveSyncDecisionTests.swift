@@ -313,6 +313,21 @@ final class GoogleDriveSyncDecisionTests: XCTestCase {
         XCTAssertEqual(try FolderSyncService.readRecord(in: directory)?.envelope, newer)
     }
 
+    @MainActor
+    func testSyncNeverReplacesAnExistingFileWithDifferentCapitalization() async throws {
+        let fixture = try FolderSyncFixture()
+        defer { fixture.cleanUp() }
+        let alternate = fixture.folder.appendingPathComponent("expenses-sync.expenses-backup.json")
+        let original = Data("other device".utf8)
+        try original.write(to: alternate)
+        fixture.store.setTheme(.light)
+        await fixture.store.selectSyncFolder(fixture.folder)
+        XCTAssertNotNil(fixture.store.folderSyncProblem)
+        XCTAssertEqual(try Data(contentsOf: alternate), original)
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: fixture.folder.path).count, 1)
+        await fixture.store.disconnectSyncFolder()
+    }
+
     func testReselectingSameFolderRetainsAnchorButChangingOrDisconnectingClearsIt() async throws {
         let name = UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))

@@ -226,6 +226,10 @@ final class LocalBackupService: @unchecked Sendable {
     try await performAsync { [self] in try metadataOnWorker() }
   }
 
+  func latestRestoreDateAsync() async throws -> Date {
+    try await performAsync { [self] in try latestRestoreSourceOnWorker().envelope.createdAt }
+  }
+
   @discardableResult
   func saveAutomaticBackup(_ envelope: AppBackupEnvelope) throws -> Date {
     try performSync { try saveAutomaticBackupOnWorker(envelope) }
@@ -345,9 +349,11 @@ final class LocalBackupService: @unchecked Sendable {
     defer { try? file.close() }
     var data = Data()
     while true {
-      let remaining = maximumSize + 1 - data.count
-      guard let chunk = try file.read(upToCount: min(256 * 1_024, remaining)),
-        !chunk.isEmpty else { return data }
+      let length = min(256 * 1_024, maximumSize + 1 - data.count)
+      // FileHandle may autorelease each temporary buffer. Drain it on each read
+      // so listing a full history doesn't retain the bytes of all 30 snapshots.
+      let chunk = try autoreleasepool { try file.read(upToCount: length) }
+      guard let chunk, !chunk.isEmpty else { return data }
       data.append(chunk)
       guard data.count <= maximumSize else { throw BackupError.fileTooLarge }
     }
@@ -737,11 +743,26 @@ final class LocalBackupService: @unchecked Sendable {
       && hasValidBudgets(envelope.budgets)
   }
 
-  static func hasValidBudgets(_ budgets: [BudgetModel]) -> Bool {
+  // Only fully checked models can supply reusable entry validations. Imports and
+  // disk reads always start without a prior version.
+  struct ValidatedBudgets {
+    let models: [BudgetModel]
+
+    init?(_ models: [BudgetModel], previous: ValidatedBudgets? = nil) {
+      guard LocalBackupService.hasValidBudgets(models, previous: previous) else { return nil }
+      self.models = models
+    }
+  }
+
+  private static func hasValidBudgets(_ budgets: [BudgetModel], previous: ValidatedBudgets? = nil) -> Bool {
     guard !budgets.isEmpty, budgets.count <= BudgetID.allCases.count,
       Set(budgets.map(\.id)).count == budgets.count else { return false }
+    let count = budgets.reduce(0) { count, budget in
+      budget.sections.reduce(count) { $0 + $1.items.count }
+    }
+    guard count <= BudgetContentLimits.maximumEntryCount else { return false }
     var sectionIDs = Set<UUID>()
-    var entryIDs = Set<UUID>()
+    var entryIDs = Set<UUID>(minimumCapacity: count)
     return budgets.allSatisfy { budget in
       guard budget.hasValidPayday else { return false }
       if let panel = budget.exchangePanel {
@@ -749,11 +770,11 @@ final class LocalBackupService: @unchecked Sendable {
           Set(panel.quotes.map(\.id)).count == panel.quotes.count,
           panel.quotes.allSatisfy({
             BudgetCalendarDay.isValid($0.fetchedAt, utcOffset: nil)
-              && $0.sourceCurrency != $0.targetCurrency && $0.value.isFinite
-              && $0.value > 0 && (1 / $0.value).isFinite
+              && $0.sourceCurrency != $0.targetCurrency && ExchangeQuote.isUsableRate($0.value)
           }) else { return false }
       }
-      return budget.sections.allSatisfy { section in
+      let prior = previous?.models.first { $0.id == budget.id }
+      return budget.sections.enumerated().allSatisfy { index, section in
         let trimmedTitle = section.title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard sectionIDs.count < BudgetContentLimits.maximumSectionCount,
           sectionIDs.insert(section.id).inserted,
@@ -766,10 +787,14 @@ final class LocalBackupService: @unchecked Sendable {
           return false
         }
 
-        return section.items.allSatisfy { entry in
-          entryIDs.count < BudgetContentLimits.maximumEntryCount
-            && entryIDs.insert(entry.id).inserted
-            && hasValidEntry(entry, budgetID: budget.id, section: section)
+        let oldSection = prior.flatMap { $0.sections.indices.contains(index) ? $0.sections[index] : nil }
+        let samePolicy = oldSection?.kind == section.kind && oldSection?.allowedCurrencies == section.allowedCurrencies
+        let checked = samePolicy ? oldSection?.items ?? [] : []
+        return section.items.enumerated().allSatisfy { offset, entry in
+          // Uniqueness spans all sections, including those that haven't changed.
+          guard entryIDs.insert(entry.id).inserted else { return false }
+          if checked.indices.contains(offset), checked[offset] == entry { return true }
+          return hasValidEntry(entry, budgetID: budget.id, section: section)
         }
       }
     }

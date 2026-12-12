@@ -60,6 +60,119 @@ final class ExchangeRateBookTests: XCTestCase {
 }
 
 extension ExchangeRateBookTests {
+    func testRateHTTPClientBoundsUnknownLengthAndCanReadNextResponse() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [TestRateProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let service = ExchangeRateService(session: session)
+        do {
+            _ = try await service.fetchUpdate(for: .nbu)
+            XCTFail("An oversized response must be stopped before decoding")
+        } catch {
+            XCTAssertEqual((error as? URLError)?.code, .dataLengthExceedsMaximum)
+        }
+        let valid = try await service.fetchUpdate(for: .nbp)
+        XCTAssertEqual(valid.quotes.map(\.value), [4, 4.3])
+    }
+
+    func testFreshPanelRequiresEveryFeedAndSupportsLegacyTimestamps() {
+        let now = Date(timeIntervalSince1970: 10_000)
+        var panel = ExchangePanel(title: "Company", provider: .businessDesk, quotes: [
+            ExchangeQuote(title: "USD", sourceCurrency: .usd, targetCurrency: .pln, value: 4),
+            ExchangeQuote(title: "EUR", sourceCurrency: .eur, targetCurrency: .pln, value: 4.3)
+        ], updatedAt: now)
+        XCTAssertTrue(panel.needsRefresh(at: now))
+        panel.quotes.append(ExchangeQuote(title: "USDC", sourceCurrency: .usdc, targetCurrency: .uah, value: 40))
+        XCTAssertFalse(panel.needsRefresh(at: now))
+        panel.quotes[0].fetchedAt = now
+        panel.quotes[1].fetchedAt = now
+        XCTAssertTrue(panel.needsRefresh(at: now))
+        panel.quotes[2].fetchedAt = now.addingTimeInterval(-901)
+        XCTAssertTrue(panel.needsRefresh(at: now))
+        panel.quotes[2].fetchedAt = now.addingTimeInterval(30)
+        XCTAssertTrue(panel.needsRefresh(at: now))
+        panel.quotes[2].fetchedAt = now
+        XCTAssertFalse(panel.needsRefresh(at: now))
+    }
+
+    @MainActor
+    func testRateRefreshMergesWithEditsMadeDuringTheRequest() async throws {
+        let name = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        defer {
+            defaults.removePersistentDomain(forName: name)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let (responses, continuation) = AsyncStream<Data>.makeStream()
+        let started = expectation(description: "Waiting for NBP")
+        let service = ExchangeRateService(bestChangeURL: nil) { url in
+            guard url.host == "api.nbp.pl" else { throw URLError(.notConnectedToInternet) }
+            started.fulfill()
+            for await data in responses { return data }
+            throw URLError(.cancelled)
+        }
+        let storage = BudgetPersistence(storageURL: root.appendingPathComponent("budgets.json"))
+        let store = BudgetStore(persistence: storage, exchangeRateService: service,
+                                localBackupService: LocalBackupService(directoryURL: root.appendingPathComponent("Backups")),
+                                userDefaults: defaults)
+        let income = try XCTUnwrap(store.budget(for: .poland).sections.first)
+        let refresh = Task { await store.refreshStaleRates() }
+        await fulfillment(of: [started], timeout: 3)
+        XCTAssertTrue(store.upsertEntry(budgetID: .poland, sectionID: income.id, entryID: nil,
+                                        name: "Freelance", amount: 150, currency: .usd))
+        XCTAssertTrue(store.metrics(for: .poland).hasMissingExchangeRates)
+        continuation.yield(Data(#"[{"rates":[{"code":"EUR","mid":4.3},{"code":"USD","mid":4}]}]"#.utf8))
+        continuation.finish()
+        await refresh.value
+        XCTAssertEqual(store.metrics(for: .poland).totalIncome, 600)
+        guard case let .loaded(saved) = storage.loadBudgets() else { return XCTFail("Missing budget") }
+        XCTAssertEqual(saved.first { $0.id == .poland }?.sections.first?.items.first?.amount, 150)
+    }
+
+    @MainActor
+    func testAutomaticRefreshRetriesMissingFeedAndInvalidatesCrossBudgetTotals() async throws {
+        let name = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        defer {
+            defaults.removePersistentDomain(forName: name)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let feed = RateFeed(nbp: #"[{"rates":[{"code":"EUR","mid":4.3},{"code":"USD","mid":4}]}]"#,
+                            nbu: #"[{"cc":"USD","rate":42},{"cc":"EUR","rate":45},{"cc":"PLN","rate":10}]"#)
+        let service = ExchangeRateService(bestChangeURL: nil) { try await feed.load($0) }
+        let storage = BudgetPersistence(storageURL: root.appendingPathComponent("budgets.json"))
+        let store = BudgetStore(persistence: storage, exchangeRateService: service,
+                                localBackupService: LocalBackupService(directoryURL: root.appendingPathComponent("Backups")),
+                                userDefaults: defaults)
+        let expense = try XCTUnwrap(store.budget(for: .business).sections.last)
+        XCTAssertTrue(store.upsertEntry(budgetID: .business, sectionID: expense.id, entryID: nil, name: "Salary",
+                                        amount: 100, currency: .usdc,
+                                        taxDetails: .calculate(grossAmount: 100, taxPercent: 10)))
+        let changed = defaults.double(forKey: "cloudSyncLastLocalChangeAt")
+        await store.refreshStaleRates()
+        XCTAssertTrue(store.metrics(for: .poland).hasMissingExchangeRates)
+        XCTAssertEqual(store.budget(for: .business).exchangePanel?.quotes.count, 2)
+        let bank = store.budget(for: .poland).exchangePanel
+        await feed.setUSDC(#"{"error":[],"result":{"USDCUSD":{"c":["1","123"]}}}"#)
+        await store.refreshStaleRates()
+        XCTAssertEqual(store.metrics(for: .poland).totalIncome, 360)
+        XCTAssertEqual(store.metrics(for: .business).totalExpenses, 400)
+        XCTAssertEqual(store.budget(for: .poland).exchangePanel, bank)
+        XCTAssertTrue(store.refreshingBudgets.isEmpty)
+        XCTAssertNil(store.alertState)
+        await store.refreshStaleRates()
+        let bankRequests = await feed.nbpRequests
+        let cryptoRequests = await feed.usdcRequests
+        XCTAssertEqual(bankRequests, 1)
+        XCTAssertEqual(cryptoRequests, 2)
+        XCTAssertEqual(defaults.double(forKey: "cloudSyncLastLocalChangeAt"), changed)
+        guard case let .loaded(saved) = storage.loadBudgets() else { return XCTFail("Missing rates") }
+        XCTAssertEqual(saved.map { $0.exchangePanel?.quotes.count }, [3, 2, 3])
+    }
+
     func testConversionPreservesHalfCentAndAvoidsIntermediateReciprocalRounding() {
         let book = ExchangeRateBook(budgets: [budget(quotes: [
             ExchangeQuote(title: "USD", sourceCurrency: .usd, targetCurrency: .pln, value: 3.5),
@@ -202,6 +315,7 @@ private actor RateFeed {
     private let nbu: String
     private var usdc: String
     private(set) var nbpRequests = 0
+    private(set) var usdcRequests = 0
 
     init(nbp: String = "", nbu: String = "", usdc: String = "") {
         self.nbp = nbp
@@ -220,9 +334,31 @@ private actor RateFeed {
         case ("bank.gov.ua", "/NBUStatService/v1/statdirectory/exchange"):
             return Data(nbu.utf8)
         case ("rates.invalid", "/usdc"), ("api.kraken.com", "/0/public/Ticker"):
+            usdcRequests += 1
             return Data(usdc.utf8)
         default:
             throw URLError(.unsupportedURL)
         }
     }
+}
+
+private final class TestRateProtocol: URLProtocol {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard let url = request.url, let response = HTTPURLResponse(url: url, statusCode: 200,
+                                                                   httpVersion: nil, headerFields: nil) else {
+            client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        if url.host == "bank.gov.ua" {
+            client?.urlProtocol(self, didLoad: Data(repeating: 32, count: 1_024 * 1_024 + 1))
+        } else {
+            let table = #"[{"rates":[{"code":"EUR","mid":4.3},{"code":"USD","mid":4}]}]"#
+            client?.urlProtocol(self, didLoad: Data(table.utf8))
+        }
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
 }

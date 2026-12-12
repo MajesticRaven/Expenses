@@ -60,6 +60,40 @@ final class LocalBackupServiceTests: XCTestCase {
         XCTAssertEqual(try reopened.availableSnapshots().first?.createdAt, capturedAt)
     }
 
+    @MainActor
+    func testStartupDefersHistoryUntilSettingsAreOpened() async throws {
+        let suite = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let value = envelope()
+        let storage = BudgetPersistence(storageURL: temporaryDirectory.appendingPathComponent("budgets.json"))
+        try storage.saveBudgets(value.budgets)
+        defaults.set(try JSONEncoder().encode(value.settings), forKey: "appSettings")
+        defaults.set(value.updatedAt.timeIntervalSince1970, forKey: "cloudSyncLastLocalChangeAt")
+        let snapshot = try service.createSnapshot(value, label: "manual")
+        try service.saveAutomaticBackup(value)
+        let store = BudgetStore(persistence: storage,
+                                localBackupService: LocalBackupService(directoryURL: temporaryDirectory),
+                                userDefaults: defaults)
+        for _ in 0..<100 where store.lastLocalBackupAt == nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(store.lastLocalBackupAt, value.createdAt)
+        XCTAssertTrue(store.localBackupSnapshots.isEmpty)
+        store.setBackupMetadataVisible(true)
+        for _ in 0..<100 where store.localBackupSnapshots.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(store.localBackupSnapshots.map(\.id), [snapshot.lastPathComponent])
+        XCTAssertEqual(store.localBackupSnapshots.first?.createdAt, value.createdAt)
+    }
+
+    func testUnrepresentableRateDoesNotPassBackupValidation() throws {
+        var value = envelope()
+        for rate in [1e200, 1e-200] {
+            value.budgets[0].exchangePanel?.quotes = [
+                ExchangeQuote(title: "USD", sourceCurrency: .usd, targetCurrency: .uah, value: rate)
+            ]
+            XCTAssertThrowsError(try service.importedEnvelope(from: JSONEncoder().encode(value)))
+        }
+    }
+
     func testRateRefreshUpdatesLatestWithoutEvictingBudgetHistory() async throws {
         let service = LocalBackupService(directoryURL: temporaryDirectory, maximumHistoryCount: 1)
         var value = envelope()

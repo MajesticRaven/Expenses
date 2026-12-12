@@ -5,6 +5,30 @@ Simple personal iOS budget tracker built with SwiftUI.
 Current project version: **1.1 (5)**. All app screens use native iOS navigation and forms.
 See `DesignReview/README.md` for the earlier design review. Its installation notes describe the previous build.
 
+## December 12, 2026 review
+
+Folder sync now stops if a similarly capitalized filename, a duplicate placeholder or an unexpected file type would make the destination ambiguous. Check the selected folder in Files before retrying. Import and local restore confirmations expire after a budget or settings change. An installation that previously saved version 4 settings enters recovery if those settings disappear, even when backup storage is unavailable.
+
+Automatic refresh checks each required currency pair, retries incomplete panels on activation, and applies successful responses in one save while retaining intervening edits. Rate requests use a 15-second request timeout and a 1 MiB response limit. The dashboard defers reading history dates until the backup list is needed.
+
+Large saves reuse validated entries and encoded groups of 256 records. Every save still checks identifiers and size limits and atomically replaces the same JSON array. The cache holds one version. A separate randomized check decoded 320 successive saves, compared 642,551 entries, and verified that 35 rejected writes preserved the previous file byte for byte.
+
+The following measurements compare commit `deb8bc6` with the revised code on the same Mac, using optimized Swift builds, 20,000 synthetic entries in four sections and 30 local history files. Each column reports the median of five runs. Repeated operations use 24 samples per run after the first edit.
+
+| Operation | Before | After |
+| --- | ---: | ---: |
+| First edit after loading | 53.92 ms | 52.82 ms |
+| Repeated edit and save | 33.64 ms | 6.67 ms |
+| Read totals for all three tabs after an edit | 8.82 ms | 4.35 ms |
+| Save a rate change with a warm cache | 32.86 ms | 4.77 ms |
+| Background startup work until the latest backup date is available | 340.21 ms | 68.01 ms |
+
+With 100 entries, repeated saves took 2.60 ms before and 2.71 ms after. The first large save still encodes all entries. Opening history for the first time can still read every snapshot. A separate cold history read after the edit benchmark took 270 ms before and 333 ms after. These measurements cover local operations on a Mac. They do not measure iPhone launch time or frame rate.
+
+Releasing temporary file buffers on each read reduced the median increase in resident memory when listing 30 snapshots from 66.2 MiB to 8.5 MiB over three isolated runs. After 600 edits in 12 batches with automatic backups, the primary file and the latest backup matched the in-memory budgets. History held 30 files. Resident memory stayed around 70 MiB during the last 200 edits. This short run cannot rule out leaks during longer sessions.
+
+The unsigned iPhone Release build, test build and Release analysis passed. Under Mac Catalyst, 120 of 122 tests passed with system file coordination. The same two file-coordination tests failed on the baseline. All 122 passed when those two tests used a direct coordinator with temporary files. Interactive iPhone use and live cloud-provider sync remain unverified.
+
 ## November 26, 2026 review
 
 The app preserves local backups when the primary budget file is missing and retries reading the primary file when the app becomes active. A currency-rate refresh updates the latest backup without consuming a history slot. When a record has changed since its editor or deletion confirmation opened, Expenses keeps the newer version and asks the user to reopen it.

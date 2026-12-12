@@ -175,17 +175,16 @@ actor FolderSyncService {
             // iCloud may list an evicted file as ".<name>.icloud" until the coordinated read.
             let name = rawName.hasPrefix(".") && rawName.hasSuffix(".icloud")
                 ? String(rawName.dropFirst().dropLast(".icloud".count)) : rawName
-            let matchesSyncFile = name == fileName
+            // A case-insensitive volume would resolve a write to this same item.
+            // Never treat an ambiguous name or an unexpected file type as a free path.
+            let matchesSyncFile = name.caseInsensitiveCompare(fileName) == .orderedSame
             guard matchesSyncFile || isConflictCopyName(name) else { continue }
             let item = folderURL.appendingPathComponent(rawName)
-            guard try item.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
-                continue
-            }
-            if matchesSyncFile {
-                found = true
-            } else {
+            let values = try item.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard name == fileName, !found, values.isRegularFile == true, values.isSymbolicLink != true else {
                 throw SyncError.conflictingFiles
             }
+            found = true
         }
         return found
     }
