@@ -2,7 +2,7 @@ import CoreFoundation
 import Foundation
 
 actor ExchangeRateService {
-    struct Update {
+    struct Update: Sendable {
         var quotes: [ExchangeQuote]
         var unavailableSource: String? = nil
 
@@ -30,6 +30,7 @@ actor ExchangeRateService {
         }
     }
 
+    private static let maximumResponseSize = 1_024 * 1_024
     private let bestChangeURL: URL?
     private let loadData: @Sendable (URL) async throws -> Data
     private var cachedNBP: (time: ContinuousClock.Instant, quotes: [ExchangeQuote])?
@@ -39,9 +40,19 @@ actor ExchangeRateService {
         let configuredURL = (bundle.object(forInfoDictionaryKey: "BestChangeUSDCUAHRateURL") as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
         self.init(bestChangeURL: configuredURL.flatMap { $0.isEmpty ? nil : URL(string: $0) }) { url in
-            let (data, response) = try await session.data(from: url)
+            let request = URLRequest(url: url, timeoutInterval: 15)
+            let (bytes, response) = try await session.bytes(for: request)
+            defer { bytes.task.cancel() }
             guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) else {
                 throw URLError(.badServerResponse)
+            }
+            guard response.expectedContentLength <= Self.maximumResponseSize else {
+                throw URLError(.dataLengthExceedsMaximum)
+            }
+            var data = Data()
+            for try await byte in bytes {
+                guard data.count < Self.maximumResponseSize else { throw URLError(.dataLengthExceedsMaximum) }
+                data.append(byte)
             }
             return data
         }
@@ -65,7 +76,7 @@ actor ExchangeRateService {
             let fetchedAt = Date()
             let quotes = try [CurrencyCode.usd, .eur, .pln].map { currency in
                 guard let rate = rates.first(where: { $0.cc == currency.rawValue })?.rate,
-                      Self.isUsable(rate) else { throw URLError(.cannotParseResponse) }
+                      ExchangeQuote.isUsableRate(rate) else { throw URLError(.cannotParseResponse) }
                 return ExchangeQuote(title: currency.rawValue, sourceCurrency: currency, targetCurrency: .uah,
                                      value: rate, fetchedAt: fetchedAt)
             }
@@ -117,7 +128,7 @@ actor ExchangeRateService {
             let fetchedAt = Date()
             return try [CurrencyCode.usd, .eur].map { currency in
                 guard let rate = tables.first?.rates.first(where: { $0.code == currency.rawValue })?.mid,
-                      Self.isUsable(rate) else { throw URLError(.cannotParseResponse) }
+                      ExchangeQuote.isUsableRate(rate) else { throw URLError(.cannotParseResponse) }
                 return ExchangeQuote(title: "\(currency.rawValue) -> PLN • NBP", sourceCurrency: currency,
                                      targetCurrency: .pln, value: rate, fetchedAt: fetchedAt)
             }
@@ -127,11 +138,6 @@ actor ExchangeRateService {
         let quotes = try await request.value
         cachedNBP = (.now, quotes)
         return quotes
-    }
-
-    private static func isUsable(_ rate: Double) -> Bool {
-        guard rate > 0, let decimal = SalaryTaxDetails.decimal(rate) else { return false }
-        return decimal > 0
     }
 
     private static func indicativeRate(from data: Data) throws -> Double {
@@ -145,14 +151,14 @@ actor ExchangeRateService {
 
     private static func numericRate(_ text: String) -> Double? {
         let normalized = text.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: ",", with: ".")
-        guard let rate = Double(normalized), isUsable(rate) else { return nil }
+        guard let rate = Double(normalized), ExchangeQuote.isUsableRate(rate) else { return nil }
         return rate
     }
 
     private static func firstRate(in value: Any) -> Double? {
         switch value {
         case let number as NSNumber:
-            guard CFGetTypeID(number) != CFBooleanGetTypeID(), isUsable(number.doubleValue) else { return nil }
+            guard CFGetTypeID(number) != CFBooleanGetTypeID(), ExchangeQuote.isUsableRate(number.doubleValue) else { return nil }
             return number.doubleValue
         case let string as String:
             return numericRate(string)

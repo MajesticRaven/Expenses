@@ -399,6 +399,33 @@ final class BudgetStoreMigrationTests: XCTestCase {
         XCTAssertNotNil(defaults.data(forKey: "appSettings"))
     }
 
+    func testConfirmationOpenedBeforeAnEditCannotRestoreOrImportOverIt() throws {
+        let name = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        defer {
+            defaults.removePersistentDomain(forName: name)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let service = LocalBackupService(directoryURL: root.appendingPathComponent("Backups"))
+        let store = BudgetStore(persistence: BudgetPersistence(storageURL: root.appendingPathComponent("budgets.json")),
+                                localBackupService: service, userDefaults: defaults)
+        let previous = AppBackupEnvelope(updatedAt: Date(), budgets: store.budgets,
+                                         settings: store.settings, selectedBudgetID: .ukraine)
+        let snapshot = try service.createSnapshot(previous, label: "manual")
+        let revision = store.contentRevision
+        store.selectBudget(.poland)
+        XCTAssertEqual(store.contentRevision, revision)
+        XCTAssertTrue(store.updateAnnualWithdrawal(AnnualWithdrawal(withdrawn: 500)))
+        store.restoreLocalBackup(snapshotID: snapshot.lastPathComponent, expectedRevision: revision)
+        XCTAssertNotNil(store.alertState)
+        store.alertState = nil
+        store.restoreImportedBackup(previous, expectedRevision: revision)
+        XCTAssertNotNil(store.alertState)
+        XCTAssertEqual(store.settings.annualWithdrawal.withdrawn, 500)
+        XCTAssertEqual(try service.availableSnapshots().count, 1)
+    }
+
     func testStaleEditorAndDeleteConfirmationPreserveUpdatedSalaryAndBothBalances() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let name = UUID().uuidString

@@ -178,6 +178,11 @@ struct ExchangeQuote: Codable, Equatable, Identifiable, Sendable {
     var value: Double
     var fetchedAt: Date? = nil
 
+    static func isUsableRate(_ rate: Double) -> Bool {
+        guard rate > 0, let decimal = SalaryTaxDetails.decimal(rate) else { return false }
+        return decimal > 0
+    }
+
     var id: String {
         "\(sourceCurrency.rawValue)-\(targetCurrency.rawValue)-\(title)"
     }
@@ -193,6 +198,27 @@ struct ExchangePanel: Codable, Equatable, Sendable {
     // are present, a missing date means an undated quote carried forward from an old backup.
     var legacyQuoteDate: Date? {
         quotes.allSatisfy { $0.fetchedAt == nil } ? updatedAt : nil
+    }
+
+    func needsRefresh(at now: Date) -> Bool {
+        let fresh = now.addingTimeInterval(-15 * 60)...now
+        let legacy = legacyQuoteDate
+        func hasRate(_ source: CurrencyCode, _ target: CurrencyCode) -> Bool {
+            quotes.contains { quote in
+                guard quote.sourceCurrency == source, quote.targetCurrency == target,
+                      let date = quote.fetchedAt ?? legacy else { return false }
+                return fresh.contains(date)
+            }
+        }
+        switch provider {
+        case .nbu:
+            return !hasRate(.usd, .uah) || !hasRate(.eur, .uah) || !hasRate(.pln, .uah)
+        case .nbp:
+            return !hasRate(.usd, .pln) || !hasRate(.eur, .pln)
+        case .businessDesk:
+            return !hasRate(.usd, .pln) || !hasRate(.eur, .pln)
+                || !(hasRate(.usdc, .usd) || hasRate(.usdc, .uah))
+        }
     }
 
     var hasMixedQuoteDates: Bool {

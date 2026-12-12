@@ -3,8 +3,8 @@ import UniformTypeIdentifiers
 
 struct SettingsView: View {
   private enum ConfirmationAction {
-    case restoreLocalBackup(LocalBackupSnapshot?)
-    case importBackupFile(AppBackupEnvelope, fileName: String)
+    case restoreLocalBackup(LocalBackupSnapshot?, revision: UInt64)
+    case importBackupFile(AppBackupEnvelope, fileName: String, revision: UInt64)
     case resetSettings
     case useFolderBackup(BudgetStore.FolderConflict)
     case keepLocalInFolder(BudgetStore.FolderConflict)
@@ -26,12 +26,12 @@ struct SettingsView: View {
 
     func message(using ui: UIStrings, recoveryNotice: String?) -> String {
       switch self {
-      case .restoreLocalBackup(let snapshot):
+      case .restoreLocalBackup(let snapshot, _):
         let description = snapshot.map {
           ui.localBackupSnapshotLabel($0.label) + " · " + DisplayFormatter.timestamp($0.createdAt, language: ui.language)
         }
         return [ui.localBackupRestoreMessage(snapshot: description), recoveryNotice].compactMap { $0 }.joined(separator: " ")
-      case .importBackupFile(_, let fileName):
+      case .importBackupFile(_, let fileName, _):
         return [ui.localBackupImportMessage(fileName: fileName), recoveryNotice].compactMap { $0 }.joined(separator: " ")
       case .resetSettings:
         return ui.resetSettingsConfirmationMessage
@@ -65,7 +65,7 @@ struct SettingsView: View {
 
   private enum BackupFileJob: Equatable {
     case prepareExport
-    case readImport(URL)
+    case readImport(URL, revision: UInt64)
   }
 
   @EnvironmentObject private var store: BudgetStore
@@ -261,7 +261,7 @@ struct SettingsView: View {
       Button(ui.localBackupCreate, systemImage: "externaldrive.badge.plus", action: store.createLocalBackup)
         .disabled(store.needsStorageRecovery)
       Button(ui.localBackupRestore, systemImage: "arrow.counterclockwise") {
-        confirmationAction = .restoreLocalBackup(nil)
+        confirmationAction = .restoreLocalBackup(nil, revision: store.contentRevision)
       }
       .disabled(!hasLocalBackups)
       Button(ui.localBackupExport, systemImage: "square.and.arrow.up") { fileJob = .prepareExport }
@@ -272,7 +272,7 @@ struct SettingsView: View {
         DisclosureGroup(ui.localBackupHistory(store.localBackupSnapshots.count)) {
           ForEach(store.localBackupSnapshots) { snapshot in
             Button {
-              confirmationAction = .restoreLocalBackup(snapshot)
+              confirmationAction = .restoreLocalBackup(snapshot, revision: store.contentRevision)
             } label: {
               VStack(alignment: .leading, spacing: 4) {
                 Text(DisplayFormatter.timestamp(snapshot.createdAt, language: ui.language))
@@ -370,10 +370,10 @@ struct SettingsView: View {
   private func performConfirmation(_ action: ConfirmationAction) {
     confirmationAction = nil
     switch action {
-    case .restoreLocalBackup(let snapshot):
-      store.restoreLocalBackup(snapshotID: snapshot?.id)
-    case .importBackupFile(let backup, _):
-      store.restoreImportedBackup(backup)
+    case .restoreLocalBackup(let snapshot, let revision):
+      store.restoreLocalBackup(snapshotID: snapshot?.id, expectedRevision: revision)
+    case .importBackupFile(let backup, _, let revision):
+      store.restoreImportedBackup(backup, expectedRevision: revision)
     case .resetSettings:
       store.resetUnreadableSettings()
     case let .useFolderBackup(conflict):
@@ -400,9 +400,9 @@ struct SettingsView: View {
       guard let data = await store.exportBackupDataAsync(), !Task.isCancelled else { return }
       exportDocument = BackupFileDocument(data: data)
       isExportingBackup = true
-    case .readImport(let url):
+    case .readImport(let url, let revision):
       guard let backup = await store.importedBackup(at: url), !Task.isCancelled else { return }
-      confirmationAction = .importBackupFile(backup, fileName: url.lastPathComponent)
+      confirmationAction = .importBackupFile(backup, fileName: url.lastPathComponent, revision: revision)
     }
   }
 
@@ -428,7 +428,7 @@ struct SettingsView: View {
       guard let url = urls.first else { return }
       switch pickerPurpose {
       case .backup:
-        fileJob = .readImport(url)
+        fileJob = .readImport(url, revision: store.contentRevision)
       case .syncFolder:
         Task { await store.selectSyncFolder(url) }
       }
