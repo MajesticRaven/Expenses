@@ -1,17 +1,23 @@
 import Foundation
+import CryptoKit
+import os
 
-final class BudgetPersistence {
+final class BudgetPersistence: Sendable {
     static let maximumStorageSize = 20 * 1_024 * 1_024
 
     enum StorageError: LocalizedError {
         case storageUnavailable
+        case localChanged
 
         var errorDescription: String? {
-            "Application Support storage is unavailable."
+            switch self {
+            case .storageUnavailable: return "Application Support storage is unavailable."
+            case .localChanged: return "Local data changed. Try again."
+            }
         }
     }
 
-    enum LoadResult {
+    enum LoadResult: Sendable {
         case missing
         case loaded([BudgetModel])
         case failed(PersistenceFailure)
@@ -33,18 +39,140 @@ final class BudgetPersistence {
     }
 
     private let explicitStorageURL: URL?
-    private let fileManager: FileManager
-    private let storageLock = NSLock()
+    private var fileManager: FileManager { .default }
+    private let worker = DispatchQueue(label: "expenses.primary", qos: .userInitiated)
+
+    func perform<T: Sendable>(_ operation: @escaping @Sendable (BudgetPersistence) throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { continuation in
+            worker.async { continuation.resume(with: Result { try operation(self) }) }
+        }
+    }
 
     // A single version of at most three budgets. Models share their section and entry arrays
     // with the store until those arrays are edited.
-    private var lastValidated: LocalBackupService.ValidatedBudgets?
     private static let chunkSize = 256
     private struct EncodedItems {
         let entries: [BudgetEntry]
         let blocks: [Data]
     }
-    private var encodedItems: [UUID: EncodedItems] = [:]
+    private struct Cache {
+        var lastValidated: LocalBackupService.ValidatedBudgets?
+        var encodedItems: [UUID: EncodedItems] = [:]
+    }
+    private let storage = OSAllocatedUnfairLock(initialState: Cache())
+
+    struct FileStamp: Equatable, Sendable {
+        let number: UInt64
+        let modified: Date
+        let size: UInt64
+        let generation: Data?
+    }
+
+    enum Identity: Equatable, Sendable {
+        case missing, unavailable
+        case file(FileStamp, digest: Data)
+
+        var digest: Data? {
+            guard case .file(_, let digest) = self else { return nil }
+            return digest
+        }
+
+        // Repair can put the same bytes back under a different inode or date.
+        func matches(_ expected: Identity) -> Bool {
+            self != .unavailable && expected != .unavailable && digest == expected.digest
+        }
+    }
+
+    private func stamp(at url: URL) throws -> FileStamp {
+        let attributes = try fileManager.attributesOfItem(atPath: url.path)
+        guard attributes[.type] as? FileAttributeType == .typeRegular,
+              let number = attributes[.systemFileNumber] as? NSNumber,
+              let modified = attributes[.modificationDate] as? Date,
+              let size = attributes[.size] as? NSNumber else { throw StorageError.storageUnavailable }
+        let resource = try? URL(fileURLWithPath: url.path).resourceValues(forKeys: [.generationIdentifierKey])
+        return FileStamp(number: number.uint64Value, modified: modified, size: size.uint64Value,
+                         generation: resource?.generationIdentifier as? Data)
+    }
+
+    func identity() -> Identity {
+        guard let url = storageURL() else { return .unavailable }
+        let origin: FileStamp
+        do {
+            origin = try stamp(at: url)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return .missing
+        } catch {
+            return .unavailable
+        }
+        guard let digest = try? digestOnDisk(at: url, size: origin.size),
+              (try? stamp(at: url)) == origin else { return .unavailable }
+        return .file(origin, digest: digest)
+    }
+
+    struct Restore: Codable, Sendable {
+        var id: UUID? = UUID()
+        let settings: AppSettings
+        let selection: BudgetID
+        let updatedAt: Date
+    }
+
+    enum RestoreStep: Sendable { case journal, replacement, cleanup }
+    private let beforeRestoreStep: (@Sendable (RestoreStep) throws -> Void)?
+
+    struct RestoreJournal: Codable, Sendable {
+        let before: Data?
+        let after: Data
+        let restore: Restore
+    }
+
+    private func digestOnDisk(at url: URL, size: UInt64) throws -> Data {
+        // Damaged files can exceed the decode limit. Keep the comparison bounded.
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        var digest = SHA256()
+        var remaining = size
+        while remaining > 0 {
+            let count = Int(min(remaining, 256 * 1_024))
+            let chunk = try autoreleasepool { try file.read(upToCount: count) }
+            guard let chunk, !chunk.isEmpty else { throw StorageError.storageUnavailable }
+            digest.update(data: chunk)
+            remaining -= UInt64(chunk.count)
+        }
+        return Data(digest.finalize())
+    }
+
+    func pendingRestore(completedID: String? = nil) throws -> Restore? {
+        guard let url = storageURL() else { throw StorageError.storageUnavailable }
+        let journalURL = url.appendingPathExtension("restore")
+        let data: Data
+        do {
+            data = try LocalBackupService.readBackupData(at: journalURL)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return nil
+        }
+        let journal = try JSONDecoder().decode(RestoreJournal.self, from: data)
+        // Settings and selection can change without rewriting the ledger. A
+        // previously committed journal must never roll those changes back.
+        if let completedID, journal.restore.id?.uuidString == completedID {
+            try finishRestore()
+            return nil
+        }
+        let primary = identity()
+        guard primary != .unavailable else { throw StorageError.storageUnavailable }
+        let current = primary.digest
+        if current == journal.after, journal.restore.settings.annualWithdrawal.isValid,
+           BudgetCalendarDay.isValid(journal.restore.updatedAt, utcOffset: nil) { return journal.restore }
+        guard current == journal.before else { throw StorageError.storageUnavailable }
+        try fileManager.removeItem(at: journalURL)
+        return nil
+    }
+
+    func finishRestore() throws {
+        guard let url = storageURL() else { throw StorageError.storageUnavailable }
+        try beforeRestoreStep?(.cleanup)
+        try fileManager.removeItem(at: url.appendingPathExtension("restore"))
+    }
+
 
     private let encoder: JSONEncoder = {
         let encoder = JSONEncoder()
@@ -58,14 +186,16 @@ final class BudgetPersistence {
         return decoder
     }()
 
-    init(storageURL: URL? = nil, fileManager: FileManager = .default) {
+    init(storageURL: URL? = nil, beforeRestoreStep: (@Sendable (RestoreStep) throws -> Void)? = nil) {
         explicitStorageURL = storageURL
-        self.fileManager = fileManager
+        self.beforeRestoreStep = beforeRestoreStep
     }
 
     func loadBudgets() -> LoadResult {
-        storageLock.lock()
-        defer { storageLock.unlock() }
+        storage.withLock { cache in loadBudgets(cache: &cache) }
+    }
+
+    private func loadBudgets(cache: inout Cache) -> LoadResult {
         guard let url = storageURL() else {
             return .failed(PersistenceFailure(url: nil, underlyingError: StorageError.storageUnavailable, backupURL: nil))
         }
@@ -84,8 +214,8 @@ final class BudgetPersistence {
             guard let validated = LocalBackupService.ValidatedBudgets(budgets) else {
                 throw LocalBackupService.BackupError.invalidContents
             }
-            lastValidated = validated
-            encodedItems.removeAll()
+            cache.lastValidated = validated
+            cache.encodedItems.removeAll()
             return .loaded(budgets)
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
             return .missing
@@ -95,11 +225,16 @@ final class BudgetPersistence {
         }
     }
 
-    func saveBudgets(_ budgets: [BudgetModel]) throws {
+    @discardableResult
+    func saveBudgets(_ budgets: [BudgetModel], expected: Identity? = nil, restore: Restore? = nil) throws -> Identity {
+        try storage.withLock { cache in
+            try save(budgets, cache: &cache, expected: expected, restore: restore)
+        }
+    }
+
+    private func save(_ budgets: [BudgetModel], cache: inout Cache, expected: Identity?, restore: Restore?) throws -> Identity {
         guard let url = storageURL() else { throw StorageError.storageUnavailable }
-        storageLock.lock()
-        defer { storageLock.unlock() }
-        guard let validated = LocalBackupService.ValidatedBudgets(budgets, previous: lastValidated) else {
+        guard let validated = LocalBackupService.ValidatedBudgets(budgets, previous: cache.lastValidated) else {
             throw LocalBackupService.BackupError.invalidContents
         }
 
@@ -110,14 +245,37 @@ final class BudgetPersistence {
         )
 
         var chunks: [UUID: EncodedItems] = [:]
-        let data = try encodeBudgets(budgets, chunks: &chunks)
+        let data = try encodeBudgets(budgets, previous: cache.encodedItems, chunks: &chunks)
         guard data.count <= Self.maximumStorageSize else { throw LocalBackupService.BackupError.fileTooLarge }
-        try data.write(to: url, options: [.atomic, .completeFileProtection])
-        lastValidated = validated
-        encodedItems = chunks
+        let journalURL = url.appendingPathExtension("restore")
+        let digest = Data(SHA256.hash(data: data))
+        var baseline = expected
+        if let restore {
+            let current = identity()
+            guard current != .unavailable else { throw StorageError.storageUnavailable }
+            if let expected, !current.matches(expected) { throw StorageError.localChanged }
+            baseline = current
+            let journal = RestoreJournal(before: current.digest, after: digest, restore: restore)
+            try beforeRestoreStep?(.journal)
+            try JSONEncoder().encode(journal).write(to: journalURL, options: [.atomic, .completeFileProtection])
+        }
+        do {
+            if restore != nil { try beforeRestoreStep?(.replacement) }
+            if let baseline, !identity().matches(baseline) { throw StorageError.localChanged }
+            try data.write(to: url, options: [.atomic, .completeFileProtection])
+        } catch {
+            if restore != nil { try? fileManager.removeItem(at: journalURL) }
+            throw error
+        }
+        cache.lastValidated = validated
+        cache.encodedItems = chunks
+        // Bind subsequent writes to the bytes just committed, never to the
+        // contents of an unrelated file that might already have replaced it.
+        guard let written = try? stamp(at: url) else { return .unavailable }
+        return .file(written, digest: digest)
     }
 
-    private func encodeBudgets(_ budgets: [BudgetModel], chunks: inout [UUID: EncodedItems]) throws -> Data {
+    private func encodeBudgets(_ budgets: [BudgetModel], previous: [UUID: EncodedItems], chunks: inout [UUID: EncodedItems]) throws -> Data {
         let sections = budgets.flatMap(\.sections)
         if sections.reduce(0, { $0 + $1.items.count }) < Self.chunkSize {
             return try encoder.encode(budgets)
@@ -144,16 +302,15 @@ final class BudgetPersistence {
             data.append(header[position..<end])
             position = end
             if !section.items.isEmpty {
-                chunks[section.id] = try appendItems(of: section, to: &data)
+                chunks[section.id] = try appendItems(of: section, previous: previous[section.id], to: &data)
             }
         }
         data.append(header[position...])
         return data
     }
 
-    private func appendItems(of section: BudgetSection, to data: inout Data) throws -> EncodedItems {
+    private func appendItems(of section: BudgetSection, previous: EncodedItems?, to data: inout Data) throws -> EncodedItems {
         let items = section.items
-        let previous = encodedItems[section.id]
         var blocks: [Data] = []
         for start in stride(from: 0, to: items.count, by: Self.chunkSize) {
             let range = start..<min(start + Self.chunkSize, items.count)
@@ -190,6 +347,21 @@ final class BudgetPersistence {
         )
         try data.write(to: snapshotURL, options: [.atomic, .completeFileProtection])
         return snapshotURL
+    }
+
+    func hasRecoveryCopy() throws -> Bool {
+        guard let directory = storageURL()?.deletingLastPathComponent() else { throw StorageError.storageUnavailable }
+        return try Self.hasRecoveryCopy(in: directory, prefix: "budgets-load-failed-")
+    }
+
+    static func hasRecoveryCopy(in directory: URL, prefix: String) throws -> Bool {
+        do {
+            return try FileManager.default.contentsOfDirectory(atPath: directory.path).contains {
+                $0.hasPrefix(prefix) && $0.hasSuffix(".json.bak")
+            }
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return false
+        }
     }
 
     func storageModificationDate() -> Date? {

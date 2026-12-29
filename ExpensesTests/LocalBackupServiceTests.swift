@@ -1,6 +1,21 @@
 import XCTest
 @testable import Expenses
 
+func overwriteBackupInPlace(_ url: URL, with bytes: Data) throws {
+    let files = FileManager.default
+    let before = try files.attributesOfItem(atPath: url.path)
+    XCTAssertEqual(before[.size] as? Int, bytes.count)
+    try bytes.write(to: url)
+    let modified = try XCTUnwrap(before[.modificationDate] as? Date)
+    try files.setAttributes([.modificationDate: modified], ofItemAtPath: url.path)
+    let after = try files.attributesOfItem(atPath: url.path)
+    XCTAssertEqual(after[.modificationDate] as? Date, modified)
+    for key in [FileAttributeKey.size, .systemFileNumber, .posixPermissions] {
+        XCTAssertEqual(after[key] as? NSNumber, try XCTUnwrap(before[key] as? NSNumber), key.rawValue)
+    }
+    XCTAssertEqual(try Data(contentsOf: url), bytes)
+}
+
 final class LocalBackupServiceTests: XCTestCase {
     private var temporaryDirectory: URL!
     private var service: LocalBackupService!
@@ -43,6 +58,93 @@ final class LocalBackupServiceTests: XCTestCase {
         XCTAssertEqual(restored.settings.annualWithdrawal.progress, 183_456.78 / 260_000)
         XCTAssertEqual(restored.settings.annualWithdrawal.updatedAt, withdrawalUpdateDate)
         XCTAssertEqual(restored.updatedAt.timeIntervalSince1970, updatedAt.timeIntervalSince1970, accuracy: 0.000_001)
+    }
+
+    func testAdjacentCaptureAndUpdateTimesSurviveFreshBackupReads() async throws {
+        let middle = 800_000_000.0.nextUp
+        let times = [middle.nextDown, middle, middle.nextUp]
+        for (index, seconds) in times.enumerated() {
+            var value = envelope()
+            value.createdAt = Date(timeIntervalSinceReferenceDate: seconds)
+            value.updatedAt = Date(timeIntervalSinceReferenceDate: times[(index + 1) % times.count] - 60)
+            let folder = temporaryDirectory.appendingPathComponent(String(index))
+            let writer = LocalBackupService(directoryURL: folder)
+            try writer.saveAutomaticBackup(value)
+            let reader = LocalBackupService(directoryURL: folder)
+            let automatic = try await reader.loadLatestAvailableBackupAsync()
+            XCTAssertEqual(automatic, value)
+            XCTAssertEqual(try reader.metadata().latestBackupDate, value.createdAt)
+
+            let url = try writer.createSnapshot(value, label: "manual")
+            let reopened = LocalBackupService(directoryURL: folder)
+            XCTAssertEqual(try reopened.loadSnapshot(id: url.lastPathComponent), value)
+            XCTAssertEqual(try reopened.availableSnapshots().map(\.createdAt), [value.createdAt])
+            XCTAssertEqual(try reopened.importedEnvelope(from: writer.exportData(for: value)), value)
+        }
+    }
+
+    func testOnlyUpdateTimeChangesWithinOneUnixTimestamp() async throws {
+        var value = envelope()
+        value.createdAt = Date(timeIntervalSinceReferenceDate: 800_000_060.0.nextUp)
+        value.updatedAt = Date(timeIntervalSinceReferenceDate: 800_000_000)
+        try service.saveAutomaticBackup(value)
+        let latest = temporaryDirectory.appendingPathComponent("latest.expenses-backup.json")
+        let before = try Data(contentsOf: latest)
+        let original = value.updatedAt
+        value.updatedAt = Date(timeIntervalSinceReferenceDate: 800_000_000.0.nextUp)
+        XCTAssertNotEqual(original, value.updatedAt)
+        XCTAssertEqual(original.timeIntervalSince1970, value.updatedAt.timeIntervalSince1970)
+        try service.saveAutomaticBackup(value)
+        let after = try Data(contentsOf: latest)
+        XCTAssertNotEqual(after, before)
+        for reader in [try XCTUnwrap(service), LocalBackupService(directoryURL: temporaryDirectory)] {
+            let stored = try await reader.loadLatestAvailableBackupAsync()
+            XCTAssertEqual(stored, value)
+            var duplicate = value
+            duplicate.createdAt.addTimeInterval(30)
+            try reader.saveAutomaticBackup(duplicate)
+            XCTAssertEqual(try Data(contentsOf: latest), after)
+            XCTAssertTrue(try reader.availableSnapshots().isEmpty)
+        }
+    }
+
+    func testLegacyDatesAndEditsToEitherExportedTimestampRemainAuthoritative() async throws {
+        let legacy = envelope()
+        var original = legacy
+        original.createdAt = Date(timeIntervalSinceReferenceDate: 800_000_000.0.nextUp)
+        original.updatedAt = Date(timeIntervalSinceReferenceDate: 799_999_940.0.nextUp)
+        let data = try service.exportData(for: original)
+        let exported = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(exported["createdAt"] as? Double, original.createdAt.timeIntervalSince1970)
+        XCTAssertEqual(exported["updatedAt"] as? Double, original.updatedAt.timeIntervalSince1970)
+        let url = try service.createSnapshot(original, label: "manual")
+        func check(_ fields: [String: Any], expected: AppBackupEnvelope) async throws {
+            try JSONSerialization.data(withJSONObject: fields).write(to: url, options: .atomic)
+            let reader = LocalBackupService(directoryURL: temporaryDirectory)
+            let preview = try await reader.previewAsync(snapshotID: url.lastPathComponent)
+            XCTAssertEqual(preview.envelope, expected)
+            let metadata = try reader.metadata()
+            XCTAssertEqual(metadata.latestBackupDate, expected.createdAt)
+            XCTAssertEqual(metadata.snapshots.map(\.createdAt), [expected.createdAt])
+        }
+        var fields = exported.filter { ["schemaVersion", "budgets", "settings", "selectedBudgetID"].contains($0.key) }
+        fields["createdAt"] = legacy.createdAt.timeIntervalSince1970
+        fields["updatedAt"] = legacy.updatedAt.timeIntervalSince1970
+        try await check(fields, expected: legacy)
+        fields["createdAt"] = "1970-01-01T00:15:00Z"
+        fields["updatedAt"] = "1970-01-01T00:16:40Z"
+        try await check(fields, expected: legacy)
+
+        var changed = original
+        changed.createdAt = Date(timeIntervalSinceReferenceDate: 800_000_060)
+        fields = exported
+        fields["createdAt"] = changed.createdAt.timeIntervalSince1970
+        try await check(fields, expected: changed)
+        changed = original
+        changed.updatedAt = legacy.updatedAt
+        fields = exported
+        fields["updatedAt"] = changed.updatedAt.timeIntervalSince1970
+        try await check(fields, expected: changed)
     }
 
     func testAutomaticBackupArchivesPreviousRestorableState() throws {
@@ -144,12 +246,15 @@ final class LocalBackupServiceTests: XCTestCase {
         try service.saveAutomaticBackup(local)
         var remote = local
         remote.settings.theme = .light
-        let conflict = try service.createSnapshot(remote, label: "before-folder-replace")
-
-        let restored = try await service.loadLatestAvailableBackupAsync()
-        XCTAssertEqual(restored.settings.theme, local.settings.theme)
-        XCTAssertEqual(try service.metadata().latestBackupDate, local.createdAt)
-        XCTAssertEqual(try service.loadSnapshot(id: conflict.lastPathComponent), remote)
+        remote.createdAt.addTimeInterval(60)
+        for label in ["before-folder-replace", "google-drive-conflict-remote"] {
+            let conflict = try service.createSnapshot(remote, label: label)
+            let reader = LocalBackupService(directoryURL: temporaryDirectory)
+            let restored = try await reader.loadLatestAvailableBackupAsync()
+            XCTAssertEqual(restored, local)
+            XCTAssertEqual(try reader.metadata().latestBackupDate, local.createdAt)
+            XCTAssertEqual(try reader.loadSnapshot(id: conflict.lastPathComponent), remote)
+        }
     }
 
     func testUnchangedAutomaticBackupKeepsOriginalFileAndTimestampAfterRestart() throws {
@@ -461,5 +566,154 @@ final class LocalBackupServiceTests: XCTestCase {
             settings: AppSettings(),
             selectedBudgetID: .ukraine
         )
+    }
+}
+
+extension LocalBackupServiceTests {
+    func testAutomaticSaveArchivesInPlaceReplacementEvenWhenSavingTheWarmVersion() async throws {
+        var original = envelope()
+        original.settings.annualWithdrawal.withdrawn = 11
+        let latest = temporaryDirectory.appendingPathComponent("latest.expenses-backup.json")
+        try service.exportData(for: original).write(to: latest)
+        try FileManager.default.setAttributes([.modificationDate: original.createdAt], ofItemAtPath: latest.path)
+        let warm = try await service.previewAsync(snapshotID: nil)
+        XCTAssertEqual(warm.envelope, original)
+        var replacement = original
+        replacement.settings.annualWithdrawal.withdrawn = 22
+        let fresh = try service.exportData(for: replacement)
+        try overwriteBackupInPlace(latest, with: fresh)
+
+        try service.saveAutomaticBackup(original)
+        let saved = try service.importedEnvelope(from: Data(contentsOf: latest))
+        XCTAssertEqual(saved.settings.annualWithdrawal.withdrawn, 11)
+        let rows = try service.availableSnapshots()
+        XCTAssertEqual(rows.map(\.label), ["automatic"])
+        let id = try XCTUnwrap(rows.first?.id)
+        let archive = temporaryDirectory.appendingPathComponent("History").appendingPathComponent(id)
+        XCTAssertEqual(try Data(contentsOf: archive), fresh)
+        for reader in [try XCTUnwrap(service), LocalBackupService(directoryURL: temporaryDirectory)] {
+            try reader.saveAutomaticBackup(original)
+            XCTAssertEqual(try reader.availableSnapshots().map(\.id), [id])
+            XCTAssertEqual(try reader.loadSnapshot(id: id), replacement)
+            let current = try await reader.previewAsync(snapshotID: nil)
+            XCTAssertEqual(current.envelope, original)
+            XCTAssertEqual(try Data(contentsOf: archive), fresh)
+        }
+    }
+
+    func testManualArchiveOrderTracksChildDatesAcrossLatestCutoff() async throws {
+        let latest = temporaryDirectory.appendingPathComponent("latest.expenses-backup.json")
+        let files = FileManager.default
+        let cutoff = Date(timeIntervalSince1970: 1_720_100_000)
+        let current = envelope()
+        try service.saveAutomaticBackup(current)
+        var manual = current
+        manual.settings.annualWithdrawal.withdrawn = 22
+        let moving = try service.createSnapshot(manual, label: "manual")
+        let other = try service.createSnapshot(current, label: "automatic")
+        let history = moving.deletingLastPathComponent()
+        try files.setAttributes([.modificationDate: cutoff], ofItemAtPath: latest.path)
+        try files.setAttributes([.modificationDate: cutoff.addingTimeInterval(-0.5)], ofItemAtPath: other.path)
+        let directoryDate = try files.attributesOfItem(atPath: history.path)[.modificationDate] as? Date
+        for offset in [-1.0, 0, 1, -1] {
+            let archived = cutoff.addingTimeInterval(offset)
+            try files.setAttributes([.modificationDate: archived], ofItemAtPath: moving.path)
+            XCTAssertEqual(try files.attributesOfItem(atPath: history.path)[.modificationDate] as? Date, directoryDate)
+            let metadata = try await service.metadataAsync()
+            let ids = [moving.lastPathComponent, other.lastPathComponent]
+            XCTAssertEqual(metadata.snapshots.map(\.id), offset < 0 ? Array(ids.reversed()) : ids)
+            let row = try XCTUnwrap(metadata.snapshots.first { $0.id == moving.lastPathComponent })
+            XCTAssertEqual(row.archivedAt, archived)
+            XCTAssertEqual(row.createdAt, manual.createdAt)
+            let preview = try await service.previewAsync(snapshotID: nil)
+            XCTAssertEqual(preview.snapshotID, offset > 0 ? moving.lastPathComponent : nil)
+            XCTAssertEqual(preview.envelope, offset > 0 ? manual : current)
+        }
+    }
+
+    func testCollapsedHistoryDefersDetailsAndExpandedCacheInvalidatesChangedFile() async throws {
+        var value = envelope()
+        let url = try service.createSnapshot(value, label: "manual")
+        let reader = LocalBackupService(directoryURL: temporaryDirectory)
+        let collapsed = try await reader.metadataAsync(includeDetails: false)
+        XCTAssertEqual(collapsed.snapshots.map(\.id), [url.lastPathComponent])
+        XCTAssertNil(collapsed.snapshots.first?.entryCount)
+        let expanded = try await reader.metadataAsync()
+        let initial = try XCTUnwrap(expanded.snapshots.first)
+        XCTAssertEqual(initial.entryCount, 0)
+        XCTAssertEqual(initial.createdAt, value.createdAt)
+        XCTAssertNotNil(initial.archivedAt)
+        XCTAssertNotEqual(initial.createdAt, initial.archivedAt)
+        value.createdAt.addTimeInterval(1)
+        value.budgets[0].sections[0].items = [BudgetEntry(name: "New", amount: 10, currency: .uah)]
+        try service.exportData(for: value).write(to: url, options: .atomic)
+        let refreshed = try await reader.metadataAsync()
+        XCTAssertEqual(refreshed.snapshots.first?.entryCount, 1)
+        XCTAssertEqual(refreshed.snapshots.first?.createdAt, value.createdAt)
+        for language in AppLanguage.allCases {
+            XCTAssertNotEqual(DisplayFormatter.timestamp(initial.createdAt, language: language),
+                              DisplayFormatter.timestamp(value.createdAt, language: language))
+        }
+        try Data("invalid".utf8).write(to: url, options: .atomic)
+        let damaged = try await reader.metadataAsync()
+        XCTAssertTrue(damaged.hasUnreadableFiles)
+        XCTAssertNil(damaged.snapshots.first?.entryCount)
+    }
+}
+
+extension LocalBackupServiceTests {
+    func testBackupByteCutoffForImportAndHistoryPreview() async throws {
+        let value = envelope()
+        let url = try service.createSnapshot(value, label: "manual")
+        var data = try Data(contentsOf: url)
+        data.append(Data(repeating: 32, count: LocalBackupService.maximumBackupSize - 1 - data.count))
+        for extra in [-1, 0, 1] {
+            if extra != -1 { data.append(32) }
+            try data.write(to: url, options: .atomic)
+            for history in [false, true] {
+                do {
+                    let result: AppBackupEnvelope
+                    if history { result = try await service.previewAsync(snapshotID: url.lastPathComponent).envelope }
+                    else { result = try await service.importedEnvelope(at: url) }
+                    XCTAssertLessThanOrEqual(extra, 0)
+                    XCTAssertEqual(result, value)
+                } catch LocalBackupService.BackupError.fileTooLarge {
+                    XCTAssertEqual(extra, 1)
+                }
+            }
+            XCTAssertEqual(try Data(contentsOf: url), data)
+        }
+        data.removeLast()
+        try data.write(to: url, options: .atomic)
+        let retry = try await service.previewAsync(snapshotID: url.lastPathComponent)
+        XCTAssertEqual(retry.envelope, value)
+        let imported = try await service.importedEnvelope(at: url)
+        XCTAssertEqual(imported, value)
+        XCTAssertEqual(try Data(contentsOf: url), data)
+    }
+
+    func testDefaultHistoryKeepsLastThirtyReadableSnapshotsAcrossRestart() async throws {
+        let backups = LocalBackupService(directoryURL: temporaryDirectory)
+        var ids: [String] = []
+        for index in 1...31 {
+            var value = envelope()
+            value.settings.annualWithdrawal.withdrawn = Double(index)
+            let url = try backups.createSnapshot(value, label: "manual")
+            ids.append(url.lastPathComponent)
+            if index == 1 {
+                try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1000)],
+                                                      ofItemAtPath: url.path)
+            }
+            guard index >= 29 else { continue }
+            let restarted = LocalBackupService(directoryURL: temporaryDirectory)
+            let history = try restarted.availableSnapshots()
+            XCTAssertEqual(history.count, min(index, 30))
+            XCTAssertEqual(Set(history.map(\.id)), Set(ids.suffix(30)))
+            let preview = try await restarted.previewAsync(snapshotID: url.lastPathComponent)
+            XCTAssertEqual(preview.envelope.settings.annualWithdrawal.withdrawn, Double(index))
+        }
+        XCTAssertThrowsError(try backups.loadSnapshot(id: ids[0])) { error in
+            guard case LocalBackupService.BackupError.noBackupFound = error else { return XCTFail("Unexpected error: \(error)") }
+        }
     }
 }

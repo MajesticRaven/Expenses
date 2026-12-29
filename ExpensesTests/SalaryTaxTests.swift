@@ -517,3 +517,323 @@ final class SalaryTaxTests: XCTestCase {
         )
     }
 }
+
+extension SalaryTaxTests {
+    @MainActor
+    func testRename() throws {
+        var budgets = SeedData.defaultBudgets
+        let rows = ["First", "Second"].map { BudgetEntry(name: $0, amount: 1.005, currency: .pln) }
+        budgets[1].sections[0].items = rows
+        let storage = BudgetPersistence(storageURL: temporaryDirectory.appendingPathComponent("budgets.json"))
+        try storage.saveBudgets(budgets)
+        let store = makeStore()
+        XCTAssertEqual(store.metrics(for: .poland).totalIncome, 2.01)
+        let backup = AppBackupEnvelope(updatedAt: Date(), budgets: budgets,
+                                       settings: AppSettings(), selectedBudgetID: .poland)
+        for (index, language) in AppLanguage.allCases.enumerated() {
+            let ui = UIStrings(language: language)
+            let summary = ui.summary(backup)
+            XCTAssertTrue(summary.contains(language == .english ? "2.01 PLN" : "2,01 PLN"))
+            XCTAssertTrue(summary.contains(ui.text("fractionalImport")))
+            let section = store.budget(for: .poland).sections[0]
+            let row = rows[index]
+            let editor = EntryEditorState(section: section, entry: row, language: language)
+            XCTAssertEqual(editor.inputAmount, 1.005)
+            let parsed = try XCTUnwrap(DisplayFormatter.parseEditingAmount(editor.amount, language: language))
+            XCTAssertEqual(parsed, 1.01)
+            XCTAssertTrue(store.upsertEntry(budgetID: .poland, sectionID: section.id, entryID: row.id,
+                                            name: "Renamed \(index)", amount: parsed, currency: .pln, expectedEntry: row))
+            XCTAssertEqual(store.metrics(for: .poland).totalIncome, 2.01)
+        }
+        guard case let .loaded(saved) = storage.loadBudgets() else { return XCTFail("No ledger") }
+        XCTAssertEqual(saved[1].sections[0].items.map(\.amount), [1.005, 1.005])
+        XCTAssertEqual(saved[1].sections[0].items.map(\.name), ["Renamed 0", "Renamed 1"])
+    }
+
+    @MainActor
+    func testPrecision() throws {
+        let section = SeedData.defaultBudgets[1].sections[0]
+        let old = BudgetEntry(name: "Large import", amount: 100_000_000_000_000, currency: .pln)
+        for language in AppLanguage.allCases {
+            let separator = language == .english ? "." : ","
+            XCTAssertNil(DisplayFormatter.parseEditingAmount("100000000000000\(separator)01", language: language))
+            XCTAssertEqual(DisplayFormatter.parseEditingAmount("9999999999999\(separator)99", language: language),
+                           9_999_999_999_999.99)
+            XCTAssertNil(DisplayFormatter.parseEditingAmount("10000000000000", language: language))
+            XCTAssertNil(DisplayFormatter.parseEditingAmount("1\(separator)00000000000000001", language: language))
+            var state = EntryEditorState(section: section, entry: old, language: language)
+            XCTAssertEqual(state.inputAmount, old.amount)
+            state.currency = .eur
+            XCTAssertNil(state.inputAmount)
+            let ui = UIStrings(language: language)
+            XCTAssertNotEqual(ui.text("amountMaximum"), "amountMaximum")
+        }
+        var budgets = SeedData.defaultBudgets
+        budgets[1].sections[0].items = [old]
+        let storage = BudgetPersistence(storageURL: temporaryDirectory.appendingPathComponent("budgets.json"))
+        try storage.saveBudgets(budgets)
+        let store = makeStore()
+        XCTAssertTrue(store.upsertEntry(budgetID: .poland, sectionID: budgets[1].sections[0].id, entryID: old.id,
+                                        name: "Revised", amount: old.amount, currency: .pln, expectedEntry: old))
+        XCTAssertEqual(store.budget(for: .poland).sections[0].items[0].amount, old.amount)
+    }
+
+    @MainActor
+    func testExplicitSalaryModeValidationAndLinkedDeletionPreview() throws {
+        let store = makeStore()
+        let section = store.budget(for: .poland).sections[0]
+        let pay = BudgetEntry(name: "Pay", amount: 90, currency: .pln,
+                              grossAmount: 100, taxPercent: 10, taxAmount: 10, taxMode: .polishSalary)
+        var euro = pay
+        euro.id = UUID()
+        euro.currency = .eur
+        let bill = BudgetEntry(name: "Bill", amount: 44, currency: .pln)
+        for language in AppLanguage.allCases {
+            var state = EntryEditorState(section: section, language: language)
+            state.name = language == .english ? "Salary" : "Зарплата"
+            XCTAssertFalse(state.usesSalaryTax)
+            state.usesSalaryTax = true
+            state.name += " May"
+            XCTAssertTrue(state.usesSalaryTax)
+            let ui = UIStrings(language: language)
+            let deletion = ui.linkedDeletion([pay, bill, euro], in: .business)
+            XCTAssertTrue(deletion.contains("2"))
+            XCTAssertTrue(deletion.contains("90 EUR"))
+            XCTAssertTrue(deletion.contains("90 PLN"))
+            XCTAssertTrue(ui.linkedDeletion([pay], in: .business).contains("90 PLN"))
+            XCTAssertEqual(ui.linkedDeletion([pay], in: .poland), "")
+            XCTAssertEqual(ui.linkedDeletion([bill], in: .business), "")
+            for key in ["taxPrecision", "zeroNet", "nameRequired", "salarySuggestion"] {
+                XCTAssertNotEqual(ui.text(key), key)
+            }
+        }
+        let name = String(repeating: "A", count: 500)
+        XCTAssertTrue(store.upsertEntry(budgetID: .poland, sectionID: section.id, entryID: nil,
+                                       name: name, amount: 15, currency: .pln))
+        XCTAssertFalse(store.upsertEntry(budgetID: .poland, sectionID: section.id, entryID: nil,
+                                        name: name + "B", amount: 15, currency: .pln))
+        XCTAssertFalse(store.upsertEntry(budgetID: .poland, sectionID: section.id, entryID: nil,
+                                        name: "Zero", amount: 0.01, currency: .pln,
+                                        taxDetails: .calculate(grossAmount: 0.01, taxPercent: 99.99)))
+        XCTAssertEqual(store.metrics(for: .poland).totalIncome, 15)
+    }
+
+    func testArbitraryTaxSplitRejectedAndLegacyHalfCentDisclosed() throws {
+        var backup = AppBackupEnvelope(updatedAt: Date(), budgets: SeedData.defaultBudgets,
+                                       settings: AppSettings(), selectedBudgetID: .business)
+        let invalid = BudgetEntry(name: "Invalid", amount: 99.99, currency: .pln, grossAmount: 100,
+                                  taxPercent: 0, taxAmount: 0.01, taxMode: .polishSalary)
+        backup.budgets[2].sections[1].items = [invalid]
+        XCTAssertFalse(LocalBackupService.hasValidContents(backup))
+        let legacy = BudgetEntry(name: "Legacy", amount: 9.05, currency: .pln, grossAmount: 10.05,
+                                 taxPercent: 10, taxAmount: 1, taxMode: .polishSalary)
+        backup.budgets[2].sections[1].items = [legacy]
+        XCTAssertTrue(LocalBackupService.hasValidContents(backup))
+        XCTAssertTrue(legacy.hasLegacyRounding)
+        let ui = UIStrings(language: .english)
+        XCTAssertTrue(ui.summary(backup).contains("original net amount is preserved"))
+    }
+
+    @MainActor
+    func testMoveSkipsHiddenAndFullSectionsAndRetriesBothBudgets() async throws {
+        var budgets = SeedData.defaultBudgets
+        let row = BudgetEntry(name: "Pay", amount: 90, currency: .pln, grossAmount: 100,
+                              taxPercent: 10, taxAmount: 10, taxMode: .polishSalary)
+        budgets[1].sections[0].items = [row]
+        let source = budgets[1].sections[0].id
+        let hidden = budgets[2].sections[1].id
+        budgets[2].sections[1].title = "Зарплата"
+        var full = budgets[2].sections[1]
+        full.id = UUID()
+        full.title = "Salary 2"
+        full.items = (0..<5000).map { BudgetEntry(name: "Bill \($0)", amount: 1, currency: .pln) }
+        budgets[2].sections.append(full)
+        let path = temporaryDirectory.appendingPathComponent("budgets.json")
+        let storage = BudgetPersistence(storageURL: path)
+        try storage.saveBudgets(budgets)
+        let store = makeStore()
+        store.setSection(hidden, hidden: true, in: .business)
+        let bytes = try Data(contentsOf: path)
+        try Data("other version".utf8).write(to: path, options: .atomic)
+        func move() async -> Bool {
+            await store.edit { store.moveSalaryToBusiness(entryID: row.id, sectionID: source) }
+        }
+        let failed = await move()
+        XCTAssertFalse(failed)
+        checkAlert(store, "saveFailedTitle", "localChanged")
+        XCTAssertEqual(try Data(contentsOf: path), Data("other version".utf8))
+        XCTAssertEqual(store.budgets, budgets)
+        XCTAssertEqual(store.metrics(for: .poland).totalIncome, 90)
+        XCTAssertEqual(store.metrics(for: .business).totalExpenses, 5000)
+        try bytes.write(to: path, options: .atomic)
+        let success = await move()
+        XCTAssertTrue(success)
+        XCTAssertTrue(store.budget(for: .poland).sections[0].items.isEmpty)
+        let company = store.budget(for: .business)
+        let destination = try XCTUnwrap(company.sections.last)
+        XCTAssertEqual(destination.items, [row])
+        XCTAssertFalse(store.isSectionHidden(destination.id, in: .business))
+        XCTAssertEqual(company.sections[1].items, [])
+        XCTAssertEqual(company.sections[2].items.count, 5000)
+        for language in AppLanguage.allCases {
+            let ui = UIStrings(language: language)
+            XCTAssertEqual(ui.displayTitle(for: destination, in: .business), ui.salary + " 3")
+        }
+        XCTAssertEqual(store.metrics(for: .poland).totalIncome, 90)
+        XCTAssertEqual(store.metrics(for: .business).totalExpenses, 5100)
+        guard case let .loaded(saved) = storage.loadBudgets() else { return XCTFail("Ledger missing") }
+        XCTAssertEqual(saved, store.budgets)
+    }
+}
+
+extension SalaryTaxTests {
+    @MainActor
+    func testEditorLengthsAmountAndSalaryRoundingBoundaries() async throws {
+        let store = makeStore()
+        let section = store.budget(for: .poland).sections[0].id
+        let ui = UIStrings(language: store.language)
+        for length in [199, 200, 201] {
+            let title = String(repeating: "Я", count: length)
+            let accepted = await store.edit { store.addSection(title: title, kind: .income, to: .poland) }
+            XCTAssertEqual(accepted, length <= 200)
+            XCTAssertEqual(store.budget(for: .poland).sections.last?.title, String(repeating: "Я", count: min(length, 200)))
+            if !accepted {
+                XCTAssertEqual(store.alertState?.message, ui.text("categoryNameTooLongMessage", "200"))
+            }
+        }
+        for length in [499, 500, 501] {
+            let name = String(repeating: "Ю", count: length)
+            let accepted = await store.edit {
+                store.upsertEntry(budgetID: .poland, sectionID: section, entryID: nil, name: name, amount: 1, currency: .pln)
+            }
+            XCTAssertEqual(accepted, length <= 500)
+            XCTAssertEqual(store.budget(for: .poland).sections[0].items.last?.name.count, min(length, 500))
+            if !accepted { XCTAssertEqual(store.alertState?.message, ui.text("entryNameTooLongMessage", "500")) }
+        }
+        let row = try XCTUnwrap(store.budget(for: .poland).sections[0].items.last)
+        for language in AppLanguage.allCases {
+            let sep = language == .english ? "." : ","
+            for (text, value) in [("9999999999999" + sep + "98", 9_999_999_999_999.98),
+                                  ("9999999999999" + sep + "99", 9_999_999_999_999.99),
+                                  ("10000000000000" + sep + "00", 10_000_000_000_000.0)] {
+                let allowed = value < 10_000_000_000_000
+                XCTAssertEqual(DisplayFormatter.parseEditingAmount(text, language: language), allowed ? value : nil)
+                let accepted = await store.edit {
+                    store.upsertEntry(budgetID: .poland, sectionID: section, entryID: row.id,
+                                      name: "Limit", amount: value, currency: .pln)
+                }
+                XCTAssertEqual(accepted, allowed)
+                if !allowed { XCTAssertEqual(store.alertState?.message, ui.text("amountMaximum")) }
+                XCTAssertEqual(store.budget(for: .poland).sections[0].items.last?.amount, min(value, 9_999_999_999_999.99))
+            }
+            for (digits, rounded) in [("344", 12.34), ("345", 12.35), ("346", 12.35)] {
+                let percent = try XCTUnwrap(DisplayFormatter.parseEditingAmount("12" + sep + digits, language: language))
+                let tax = SalaryTaxDetails.calculate(grossAmount: 100, taxPercent: percent)
+                XCTAssertEqual(tax.taxPercent, rounded)
+                XCTAssertEqual(tax.taxAmount, rounded)
+                XCTAssertEqual(tax.netAmount, rounded == 12.34 ? 87.66 : 87.65)
+            }
+        }
+        for (gross, withheld) in [(10.04, 1.0), (10.05, 1.01), (10.06, 1.01)] {
+            let details = SalaryTaxDetails.calculate(grossAmount: gross, taxPercent: 10)
+            let accepted = await store.edit {
+                store.upsertEntry(budgetID: .poland, sectionID: section, entryID: row.id,
+                                  name: "Salary", amount: details.netAmount, currency: .pln, taxDetails: details)
+            }
+            XCTAssertTrue(accepted)
+            XCTAssertEqual(store.budget(for: .poland).sections[0].items.last?.taxAmount, withheld)
+            XCTAssertEqual(store.metrics(for: .poland).totalIncome, gross == 10.06 ? 10.05 : 10.04)
+        }
+        for percent in [49.99, 50.0, 50.01] {
+            let details = SalaryTaxDetails.calculate(grossAmount: 0.01, taxPercent: percent)
+            let accepted = await store.edit {
+                store.upsertEntry(budgetID: .poland, sectionID: section, entryID: row.id,
+                                  name: "Minimum", amount: details.netAmount, currency: .pln, taxDetails: details)
+            }
+            XCTAssertEqual(accepted, percent < 50)
+            if !accepted { checkAlert(store, "invalidTaxTitle", "invalidTaxMessage") }
+            XCTAssertEqual(store.metrics(for: .poland).totalIncome, 1.01)
+            XCTAssertEqual(store.budget(for: .poland).sections[0].items.last?.taxPercent, 49.99)
+        }
+        await store.flushPendingBackup()
+        let reopened = makeStore()
+        XCTAssertEqual(reopened.budgets, store.budgets)
+        XCTAssertEqual(reopened.metrics(for: .poland).totalIncome, 1.01)
+    }
+
+    @MainActor
+    func testSectionAndEntryLimitsWithSalaryTakingLastDestinationSlot() async throws {
+        var budgets = SeedData.defaultBudgets
+        let salary = BudgetEntry(name: "Transfer", amount: 90, currency: .pln, grossAmount: 100,
+                                 taxPercent: 10, taxAmount: 10, taxMode: .polishSalary)
+        let income = budgets[1].sections[0].id
+        budgets[1].sections[0].items = [salary]
+        let destination = budgets[2].sections[1].id
+        func bills(_ count: Int) -> [BudgetEntry] {
+            (0..<count).map { BudgetEntry(name: "Cost \($0)", amount: 1, currency: .pln) }
+        }
+        budgets[2].sections[1].items = bills(4999)
+        for index in 1...3 {
+            var expense = budgets[2].sections[1]
+            expense.id = UUID()
+            expense.title = "Fees \(index)"
+            expense.items = bills(index == 3 ? 4999 : 5000)
+            budgets[2].sections.append(expense)
+        }
+        let original = budgets.flatMap(\.sections).count
+        for index in original..<499 {
+            var empty = budgets[2].sections[1]
+            empty.id = UUID()
+            empty.title = "Category \(index)"
+            empty.items = []
+            budgets[2].sections.append(empty)
+        }
+        let path = temporaryDirectory.appendingPathComponent("budgets.json")
+        let storage = BudgetPersistence(storageURL: path)
+        try storage.saveBudgets(budgets)
+        let store = makeStore()
+        XCTAssertEqual(store.budgets.flatMap(\.sections).count, 499)
+        XCTAssertEqual(store.metrics(for: .business).totalExpenses, 19998)
+        XCTAssertEqual(store.metrics(for: .poland).totalIncome, 90)
+        let moved = await store.edit { store.moveSalaryToBusiness(entryID: salary.id, sectionID: income) }
+        XCTAssertTrue(moved)
+        let filled = store.budget(for: .business).sections[1]
+        XCTAssertEqual(filled.id, destination)
+        XCTAssertEqual(filled.items.count, 5000)
+        XCTAssertEqual(filled.items.last, salary)
+        XCTAssertEqual(store.businessSalaries, [salary])
+        XCTAssertEqual(store.metrics(for: .business).totalExpenses, 20098)
+        XCTAssertEqual(store.metrics(for: .poland).totalIncome, 90)
+        func add(_ id: UUID) async -> Bool {
+            await store.edit {
+                store.upsertEntry(budgetID: .business, sectionID: id, entryID: nil,
+                                  name: "Extra", amount: 2, currency: .pln)
+            }
+        }
+        let atSectionLimit = await add(destination)
+        XCTAssertFalse(atSectionLimit)
+        checkAlert(store, "entryLimitReachedTitle", "entryLimitReachedMessage")
+        for title in ["500", "501"] {
+            let created = await store.edit { store.addSection(title: title, kind: .expense, to: .business) }
+            XCTAssertEqual(created, title == "500")
+            if !created { checkAlert(store, "categoryLimitReachedTitle", "categoryLimitReachedMessage") }
+            XCTAssertEqual(store.budgets.flatMap(\.sections).count, 500)
+            XCTAssertEqual(store.budget(for: .business).sections.last?.title, "500")
+        }
+        let section = try XCTUnwrap(store.budget(for: .business).sections.last)
+        let last = await add(section.id)
+        XCTAssertTrue(last)
+        let bytes = try Data(contentsOf: path)
+        let tooMany = await add(section.id)
+        XCTAssertFalse(tooMany)
+        checkAlert(store, "entryLimitReachedTitle", "entryLimitReachedMessage")
+        XCTAssertEqual(try Data(contentsOf: path), bytes)
+        await store.flushPendingBackup()
+        let reopened = makeStore()
+        XCTAssertEqual(reopened.budgets.flatMap(\.sections).count, 500)
+        XCTAssertEqual(reopened.budgets.flatMap(\.sections).reduce(0) { $0 + $1.items.count }, 20000)
+        XCTAssertEqual(reopened.metrics(for: .business).totalExpenses, 20100)
+        XCTAssertEqual(reopened.metrics(for: .poland).totalIncome, 90)
+        XCTAssertEqual(reopened.businessSalaries, [salary])
+    }
+}

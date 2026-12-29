@@ -1,32 +1,19 @@
 import Combine
-import CryptoKit
 import Foundation
 import SwiftUI
 
 @MainActor
 final class BudgetStore: ObservableObject {
-    enum SyncDecision: Equatable {
-        case upload
-        case download
-        case noop
-        case conflict
-    }
-
-    struct FolderConflict: Equatable {
-        let changeTag: String
-        let revision: UInt64
-        let folderGeneration: Int
-    }
-
     private static let selectedBudgetKey = "selectedBudgetID"
     private static let storageVersionKey = "storageVersion"
     private static let settingsKey = "appSettings"
+    private static let originalSettingsKey = "appSettingsBeforeRecovery"
     private static let preferredLanguageKey = "preferredLanguage"
     private static let lastLocalChangeKey = "cloudSyncLastLocalChangeAt"
-    private static let lastGoogleDriveStateFingerprintKey = "googleDriveLastSyncedStateFingerprint"
+    private static let lastLocalChangeSecondsKey = "cloudSyncLastLocalChangeSeconds"
+    private static let completedRestoreKey = "completedRestoreID"
     private static let currentStorageVersion = 4
     private static let localBackupDebounceNanoseconds: UInt64 = 400_000_000
-    private static let syncDebounceNanoseconds: UInt64 = 1_500_000_000
 
     @Published private(set) var budgets: [BudgetModel] {
         didSet {
@@ -50,27 +37,18 @@ final class BudgetStore: ObservableObject {
     @Published private(set) var language: AppLanguage
     @Published private(set) var needsStorageRecovery = false
     @Published private(set) var needsSettingsRecovery = false
+    @Published private(set) var feedProgress: [ExchangeRateService.Feed: Bool] = [:]
+    @Published private(set) var pendingFeeds: Set<ExchangeRateService.Feed> = []
+    private var rateGeneration = 0
     @Published private(set) var refreshingBudgets: Set<BudgetID> = []
-    @Published private(set) var googleDriveAccount: GoogleDriveAccount?
-    @Published private(set) var lastGoogleDriveBackupAt: Date?
     private(set) var lastLocalBackupAt: Date?
     private(set) var localBackupSnapshots: [LocalBackupSnapshot] = []
-    @Published private(set) var isGoogleDriveSyncing = false
-    @Published private(set) var isFolderSyncing = false
-    @Published private(set) var lastFolderSyncAt: Date?
-    @Published private var folderSyncError: Error?
-    var folderSyncProblem: String? { folderSyncError.map(ui.errorDescription) }
-    @Published private(set) var folderConflict: FolderConflict?
-    var hasFolderSyncConflict: Bool { folderConflict != nil }
-    @Published private(set) var selectedSyncFolderName: String?
     @Published var alertState: AppAlertState?
 
     private var ui: UIStrings { UIStrings(language: language) }
 
     private let persistence: BudgetPersistence
     private let exchangeRateService: ExchangeRateService
-    private let googleDriveBackupService: GoogleDriveBackupService
-    private let folderSyncService: FolderSyncService
     private let localBackupService: LocalBackupService
     private let userDefaults: UserDefaults
     private let calendar: Calendar
@@ -87,49 +65,149 @@ final class BudgetStore: ObservableObject {
 
     private var lastLocalChangeAt: Date
     private(set) var contentRevision: UInt64 = 0
-    private var lastGoogleDriveStateFingerprint: String?
-    private var lastFolderSyncFingerprint: String?
     private var pendingLocalBackupTask: Task<Void, Never>?
     private var localBackupGeneration = 0
     private var isBackupMetadataVisible = false
-    private var pendingGoogleDriveSyncTask: Task<Void, Never>?
-    private var pendingFolderSyncTask: Task<Void, Never>?
-    private var isFolderSyncInProgress = false
-    private var needsFolderSyncAfterCurrent = false
-    private var folderSyncGeneration = 0
-    private var changingSyncFolder = false
-    private var isGoogleDriveSyncInProgress = false
-    private var needsGoogleDriveSyncAfterCurrent = false
-    private var googleDriveSessionGeneration = 0
+    private var historyExpanded = false
+    private var metadataGeneration = 0
+    enum HistoryStatus { case loading, empty, ready, partial, unavailable }
+    @Published private(set) var historyStatus = HistoryStatus.loading
     private var isHandlingAppActivation = false
+
+    private var primaryIdentity: BudgetPersistence.Identity
+    @Published private(set) var isSaving = false
+    var canEdit: Bool { !needsStorageRecovery && !isSaving }
+    private var preparingEdit = false
+    private var preparedEdit: [BudgetModel]?
+    private static let localPendingKey = "pendingAutomaticBackup"
+    private static let cleanupKey = "pendingHistoryCleanup"
+    private var cleanupID: String? { userDefaults.string(forKey: Self.cleanupKey) }
+    var hasPendingHistoryCleanup: Bool { cleanupID != nil }
+    var hasPendingBackup: Bool { hasPendingHistoryCleanup || userDefaults.bool(forKey: Self.localPendingKey) }
+
+    struct Startup: Sendable {
+        let identity: BudgetPersistence.Identity
+        let result: BudgetPersistence.LoadResult
+        let hasBackups: Bool?
+        let replay: BudgetPersistence.Restore?
+
+        nonisolated static func read(_ storage: BudgetPersistence, backups: LocalBackupService,
+                                     existing: Bool, completedID: String?) -> Startup {
+            let origin = storage.identity()
+            do {
+                let replay = try storage.pendingRestore(completedID: completedID)
+                let result = storage.loadBudgets()
+                let hasBackups = try? backups.hasStoredBackups()
+                let saved: [BudgetModel]?
+                switch result {
+                case .missing where !existing && hasBackups == false && (try? storage.hasRecoveryCopy()) == false:
+                    saved = nil
+                case .loaded(let budgets): saved = budgets
+                case .failed(let failure) where failure.backupURL == nil:
+                    return Startup(identity: .unavailable, result: result, hasBackups: hasBackups, replay: nil)
+                default:
+                    return Startup(identity: origin, result: result, hasBackups: hasBackups, replay: nil)
+                }
+                let normalized = normalizedBudgets(hydratedBudgets(from: saved))
+                let identity: BudgetPersistence.Identity
+                if saved != normalized && replay == nil {
+                    identity = try storage.saveBudgets(normalized, expected: origin)
+                } else {
+                    guard storage.identity().matches(origin) else { throw BudgetPersistence.StorageError.localChanged }
+                    identity = origin
+                }
+                return Startup(identity: identity, result: .loaded(normalized),
+                               hasBackups: hasBackups, replay: replay)
+            } catch {
+                let failure = BudgetPersistence.PersistenceFailure(url: nil, underlyingError: error, backupURL: nil)
+                return Startup(identity: .unavailable, result: .failed(failure), hasBackups: nil, replay: nil)
+            }
+        }
+    }
+
+    private static func hasPriorState(_ defaults: UserDefaults) -> Bool {
+        // An interrupted preferences restore can leave even a single key. Check
+        // for its presence, including legacy sync keys, regardless of its value.
+        let keys = [storageVersionKey, settingsKey, originalSettingsKey, preferredLanguageKey,
+                    selectedBudgetKey, lastLocalChangeKey, lastLocalChangeSecondsKey, completedRestoreKey,
+                    localPendingKey, cleanupKey, "pendingFolderSync", "syncFolderBookmark", "syncFolderName",
+                    "folderSyncOmittedBudgets", "folderSyncLastSyncedStateFingerprint", "folderSyncLastCompletedAt",
+                    "googleDriveAccount", "googleDriveLastBackupAt", "googleDriveLastSyncedStateFingerprint"]
+        return keys.contains { defaults.object(forKey: $0) != nil }
+    }
+
+    private static func replay(_ restore: BudgetPersistence.Restore, into defaults: UserDefaults) throws {
+        defaults.set(try JSONEncoder().encode(restore.settings), forKey: settingsKey)
+        defaults.set(restore.selection.rawValue, forKey: selectedBudgetKey)
+        persistChangeDate(restore.updatedAt, into: defaults)
+        defaults.set(currentStorageVersion, forKey: storageVersionKey)
+        defaults.set(true, forKey: localPendingKey)
+        defaults.set(restore.id?.uuidString, forKey: completedRestoreKey)
+        // The journal must outlive the asynchronous defaults write.
+        guard defaults.synchronize() else {
+            defaults.removeObject(forKey: completedRestoreKey)
+            throw BudgetPersistence.StorageError.storageUnavailable
+        }
+    }
+
+    static func open(
+        persistence: BudgetPersistence = BudgetPersistence(),
+        exchangeRateService: ExchangeRateService = ExchangeRateService(),
+        localBackupService: LocalBackupService = LocalBackupService(),
+        userDefaults: UserDefaults = .standard
+    ) async -> BudgetStore {
+        let existing = hasPriorState(userDefaults)
+        let completedID = userDefaults.string(forKey: completedRestoreKey)
+        let startup: Startup
+        do {
+            let loaded = try await persistence.perform {
+                Startup.read($0, backups: localBackupService, existing: existing, completedID: completedID)
+            }
+            if let replay = loaded.replay {
+                try Self.replay(replay, into: userDefaults)
+                try await persistence.perform { try $0.finishRestore() }
+            }
+            startup = loaded
+        } catch {
+            let failure = BudgetPersistence.PersistenceFailure(url: nil, underlyingError: error, backupURL: nil)
+            startup = Startup(identity: .unavailable, result: .failed(failure), hasBackups: nil, replay: nil)
+        }
+        return BudgetStore(persistence: persistence, exchangeRateService: exchangeRateService,
+                           localBackupService: localBackupService,
+                           userDefaults: userDefaults, startup: startup)
+    }
 
     init(
         persistence: BudgetPersistence = BudgetPersistence(),
         exchangeRateService: ExchangeRateService = ExchangeRateService(),
-        googleDriveBackupService: GoogleDriveBackupService? = nil,
-        folderSyncService: FolderSyncService? = nil,
         localBackupService: LocalBackupService? = nil,
         userDefaults: UserDefaults = .standard,
-        calendar: Calendar = .autoupdatingCurrent
+        calendar: Calendar = .autoupdatingCurrent,
+        startup: Startup? = nil
     ) {
-        let resolvedGoogleDriveBackupService = googleDriveBackupService ?? GoogleDriveBackupService(
-            userDefaults: userDefaults
-        )
         let resolvedLocalBackupService = localBackupService ?? LocalBackupService()
 
         self.persistence = persistence
         self.exchangeRateService = exchangeRateService
-        self.googleDriveBackupService = resolvedGoogleDriveBackupService
-        self.folderSyncService = folderSyncService ?? FolderSyncService(userDefaults: userDefaults)
         self.localBackupService = resolvedLocalBackupService
         self.userDefaults = userDefaults
         self.calendar = calendar
 
-        let loadResult = persistence.loadBudgets()
-        let primaryExists: Bool
-        if case .loaded = loadResult { primaryExists = true } else { primaryExists = false }
-        let savedSettings = Self.loadSettings(from: userDefaults, backups: resolvedLocalBackupService,
-                                              primaryExists: primaryExists)
+        let loaded = startup ?? Startup.read(persistence, backups: resolvedLocalBackupService,
+                                             existing: Self.hasPriorState(userDefaults),
+                                             completedID: userDefaults.string(forKey: Self.completedRestoreKey))
+        primaryIdentity = loaded.identity
+        var loadResult = loaded.result
+        if startup == nil, let replay = loaded.replay {
+            do {
+                try Self.replay(replay, into: userDefaults)
+                try persistence.finishRestore()
+            } catch {
+                primaryIdentity = .unavailable
+                loadResult = .failed(.init(url: nil, underlyingError: error, backupURL: nil))
+            }
+        }
+        let savedSettings = Self.loadSettings(from: userDefaults, hasBackups: loaded.hasBackups)
         let loadedSettings = savedSettings ?? AppSettings()
         let preferredLanguage = userDefaults.string(forKey: Self.preferredLanguageKey)
             .flatMap(AppLanguage.init(rawValue:)) ?? loadedSettings.language
@@ -141,10 +219,8 @@ final class BudgetStore: ObservableObject {
         switch loadResult {
         case .missing:
             persistedBudgets = nil
-            // A missing primary file can also belong to an existing installation.
-            // Preserve its latest backup (and any history) until the user restores it.
-            shouldPersistInitialState = (try? resolvedLocalBackupService.hasStoredBackups()) == false
-            startupAlert = shouldPersistInitialState ? nil : AppAlertState(
+            shouldPersistInitialState = false
+            startupAlert = AppAlertState(
                 title: strings.text("dataRecoveryRequiredTitle"),
                 message: strings.storageRecoveryMessage
             )
@@ -161,8 +237,7 @@ final class BudgetStore: ObservableObject {
             )
         }
 
-        let hydratedBudgets = Self.hydratedBudgets(from: persistedBudgets)
-        let normalizedBudgets = Self.normalizedBudgets(hydratedBudgets)
+        let normalizedBudgets = persistedBudgets ?? SeedData.defaultBudgets
         let normalizedSettings = Self.normalizedSettings(
             loadedSettings,
             budgets: normalizedBudgets
@@ -178,46 +253,23 @@ final class BudgetStore: ObservableObject {
         language = preferredLanguage
         needsSettingsRecovery = shouldPersistInitialState && savedSettings == nil
         needsStorageRecovery = !shouldPersistInitialState || savedSettings == nil
-        googleDriveAccount = resolvedGoogleDriveBackupService.cachedAccount
-        lastGoogleDriveBackupAt = resolvedGoogleDriveBackupService.cachedLastBackupAt
         lastLocalBackupAt = nil
         localBackupSnapshots = []
         lastLocalChangeAt = Self.initialLocalChangeDate(
             from: userDefaults,
-            persistence: persistence,
+            identity: loaded.identity,
             budgets: normalizedBudgets,
             settings: normalizedSettings
         )
-        lastGoogleDriveStateFingerprint = userDefaults.string(
-            forKey: Self.lastGoogleDriveStateFingerprintKey
-        )
-        lastFolderSyncFingerprint = userDefaults.string(forKey: FolderSyncService.fingerprintKey)
-        selectedSyncFolderName = userDefaults.string(forKey: FolderSyncService.folderNameKey)
-        lastFolderSyncAt = userDefaults.object(forKey: FolderSyncService.lastSyncDateKey) as? Date
         alertState = startupAlert
-        userDefaults.set(preferredLanguage.rawValue, forKey: Self.preferredLanguageKey)
-
-        var didPersistInitialState = false
-        if shouldPersistInitialState {
-            let didPersistBudgets: Bool
-            if let persistedBudgets, persistedBudgets == normalizedBudgets {
-                didPersistBudgets = true
-            } else {
-                didPersistBudgets = persist(recovering: needsSettingsRecovery)
-            }
-            didPersistInitialState = didPersistBudgets && !needsStorageRecovery
-            if didPersistInitialState {
-                userDefaults.set(Self.currentStorageVersion, forKey: Self.storageVersionKey)
-                if savedSettings != normalizedSettings || userDefaults.object(forKey: Self.settingsKey) == nil {
-                    persistSettings()
-                }
-                persistSelectedBudget(selectedBudgetID)
-                persistLastLocalChangeAt()
-            }
-        }
 
         if needsSettingsRecovery && alertState == nil { showStorageRecoveryAlert() }
-        if didPersistInitialState {
+        if !needsStorageRecovery {
+            userDefaults.set(preferredLanguage.rawValue, forKey: Self.preferredLanguageKey)
+            userDefaults.set(Self.currentStorageVersion, forKey: Self.storageVersionKey)
+            persistSettings()
+            persistSelectedBudget(selectedBudgetID)
+            persistLastLocalChangeAt()
             scheduleAutomaticLocalBackup(immediate: true, refreshesMetadataOnCompletion: true)
         } else {
             refreshLocalBackupMetadata()
@@ -225,7 +277,7 @@ final class BudgetStore: ObservableObject {
     }
 
     func selectBudget(_ budgetID: BudgetID) {
-        guard budgets.contains(where: { $0.id == budgetID }) else { return }
+        guard !isSaving, budgets.contains(where: { $0.id == budgetID }) else { return }
         guard selectedBudgetID != budgetID else { return }
         selectedBudgetID = budgetID
         persistSelectedBudget(budgetID)
@@ -252,62 +304,6 @@ final class BudgetStore: ObservableObject {
         }
     }
 
-    var isGoogleDriveConfigured: Bool {
-        googleDriveBackupService.isConfigured
-    }
-
-    func signInToGoogleDrive() async {
-        let generation = googleDriveSessionGeneration
-        do {
-            let previousEmail = googleDriveAccount?.email
-            let account = try await googleDriveBackupService.signIn()
-            guard generation == googleDriveSessionGeneration else { return }
-            let isSameAccount = previousEmail.map {
-                $0.caseInsensitiveCompare(account.email) == .orderedSame
-            } ?? false
-            if !isSameAccount {
-                lastGoogleDriveStateFingerprint = nil
-                userDefaults.removeObject(forKey: Self.lastGoogleDriveStateFingerprintKey)
-            }
-            googleDriveSessionGeneration += 1
-            pendingGoogleDriveSyncTask?.cancel()
-            pendingGoogleDriveSyncTask = nil
-            isGoogleDriveSyncInProgress = false
-            needsGoogleDriveSyncAfterCurrent = false
-            googleDriveAccount = account
-            lastGoogleDriveBackupAt = googleDriveBackupService.cachedLastBackupAt
-            await syncWithGoogleDrive(forceUploadIfRemoteMissing: true, showsAlertOnFailure: true)
-        } catch {
-            guard generation == googleDriveSessionGeneration else { return }
-            alertState = AppAlertState(
-                title: ui.text("googleSignInFailedTitle"),
-                message: ui.errorDescription(error)
-            )
-        }
-    }
-
-    func signOutFromGoogleDrive() async {
-        googleDriveSessionGeneration += 1
-        pendingGoogleDriveSyncTask?.cancel()
-        pendingGoogleDriveSyncTask = nil
-        needsGoogleDriveSyncAfterCurrent = false
-        isGoogleDriveSyncInProgress = false
-        isGoogleDriveSyncing = false
-        googleDriveAccount = nil
-        lastGoogleDriveBackupAt = nil
-        lastGoogleDriveStateFingerprint = nil
-        userDefaults.removeObject(forKey: Self.lastGoogleDriveStateFingerprintKey)
-        await googleDriveBackupService.signOut()
-    }
-
-    func backupNowToGoogleDrive() async {
-        await syncWithGoogleDrive(
-            forceUploadIfRemoteMissing: true,
-            forceUploadOnConflict: true,
-            showsAlertOnFailure: true
-        )
-    }
-
     func createLocalBackup() {
         guard !needsStorageRecovery else {
             showStorageRecoveryAlert()
@@ -316,16 +312,20 @@ final class BudgetStore: ObservableObject {
         let envelope = makeLocalBackupEnvelope()
         Task { [weak self] in
             guard let self = self else { return }
+            let pending = self.cleanupID
             do {
                 let result = try await self.localBackupService.createSnapshotAsync(
                     envelope,
-                    label: "manual"
+                    label: "manual", includeDetails: self.historyExpanded
                 )
+                self.finishHistoryCleanup(pending)
                 self.applyLocalBackupMetadata(result.metadata, publishesChanges: false)
                 self.alertState = AppAlertState(
                     title: self.ui.text("backupCreatedTitle"),
                     message: self.ui.text("backupCreatedMessage")
                 )
+            } catch let failure as LocalBackupService.HistoryCleanupError {
+                self.reportHistoryCleanupFailure(failure)
             } catch {
                 self.showLocalBackupError(
                     error,
@@ -339,39 +339,35 @@ final class BudgetStore: ObservableObject {
         restoreLocalBackup(snapshotID: nil)
     }
 
-    func restoreLocalBackup(snapshotID: String?, expectedRevision: UInt64? = nil) {
-        guard expectedRevision == nil || expectedRevision == contentRevision else {
-            showLocalRestoreRaceAlert()
-            return
+    func previewLocalBackup(snapshotID: String?) async -> LocalBackupService.RestoreSource? {
+        do { return try await localBackupService.previewAsync(snapshotID: snapshotID) }
+        catch {
+            showLocalBackupError(error, titleKey: "restoreLocalBackupFailed")
+            refreshLocalBackupMetadata()
+            return nil
         }
-        let revision = contentRevision
-        Task { [weak self] in
-            guard let self = self else { return }
+    }
+
+    func restoreLocalBackup(snapshotID: String?, expectedRevision: UInt64? = nil,
+                            confirmed: LocalBackupService.RestoreSource? = nil) {
+        let revision = expectedRevision ?? contentRevision
+        guard revision == contentRevision else { showLocalRestoreRaceAlert(); return }
+        Task {
             do {
-                let source = try await self.localBackupService.beginRestoreAsync(snapshotID: snapshotID)
-                defer { self.localBackupService.endRestore(source.token) }
-                guard self.contentRevision == revision else {
-                    self.showLocalRestoreRaceAlert()
+                let source = try await localBackupService.beginRestoreAsync(snapshotID: snapshotID)
+                defer { localBackupService.endRestore(source.token) }
+                if let confirmed, confirmed.envelope != source.envelope {
+                    showLocalRestoreRaceAlert()
                     return
                 }
-
-                try await self.saveRecoverySnapshot(label: "before-local-restore")
-                guard self.contentRevision == revision else {
-                    self.showLocalRestoreRaceAlert()
-                    return
-                }
-
-                if self.applyLocalBackup(source.envelope) {
-                    self.alertState = AppAlertState(
-                        title: self.ui.text("localDataRestoredTitle"),
-                        message: self.ui.text("localDataRestoredMessage")
-                    )
-                }
+                try await restore(source.envelope, source: .local, revision: revision)
+                alertState = AppAlertState(title: ui.text("localDataRestoredTitle"), message: ui.text("localDataRestoredMessage"))
+            } catch BudgetPersistence.StorageError.localChanged {
+                showLocalRestoreRaceAlert()
+            } catch let error as BudgetPersistence.StorageError {
+                reportSaveFailure(error)
             } catch {
-                self.showLocalBackupError(
-                    error,
-                    titleKey: "restoreLocalBackupFailed"
-                )
+                showLocalBackupError(error, titleKey: "restoreLocalBackupFailed")
             }
         }
     }
@@ -401,85 +397,19 @@ final class BudgetStore: ObservableObject {
     }
 
     func restoreImportedBackup(_ backup: AppBackupEnvelope, expectedRevision: UInt64? = nil) {
-        guard expectedRevision == nil || expectedRevision == contentRevision else {
-            showLocalRestoreRaceAlert()
-            return
-        }
-        let revision = contentRevision
-        Task { [weak self] in
-            guard let self = self else { return }
+        let revision = expectedRevision ?? contentRevision
+        guard revision == contentRevision else { showLocalRestoreRaceAlert(); return }
+        Task {
             do {
-                try await self.saveRecoverySnapshot(label: "before-file-import")
-                guard self.contentRevision == revision else {
-                    self.showLocalRestoreRaceAlert()
-                    return
-                }
-
-                if self.applyLocalBackup(backup) {
-                    self.alertState = AppAlertState(
-                        title: self.ui.text("fileImportedTitle"),
-                        message: self.ui.text("fileImportedMessage")
-                    )
-                }
+                try await restore(backup, source: .file, revision: revision)
+                alertState = AppAlertState(title: ui.text("fileImportedTitle"), message: ui.text("fileImportedMessage"))
+            } catch BudgetPersistence.StorageError.localChanged {
+                showLocalRestoreRaceAlert()
+            } catch let error as BudgetPersistence.StorageError {
+                reportSaveFailure(error)
             } catch {
-                self.showLocalBackupError(
-                    error,
-                    titleKey: "importBackupFailed"
-                )
+                showLocalBackupError(error, titleKey: "importBackupFailed")
             }
-        }
-    }
-
-    func restoreFromGoogleDrive() async {
-        guard googleDriveAccount != nil else { return }
-        guard !isGoogleDriveSyncInProgress else {
-            alertState = AppAlertState(
-                title: ui.text("driveAlreadySyncingTitle"),
-                message: ui.text("driveAlreadySyncingMessage")
-            )
-            return
-        }
-
-        let sessionGeneration = googleDriveSessionGeneration
-        let revisionAtStart = contentRevision
-        isGoogleDriveSyncInProgress = true
-        isGoogleDriveSyncing = true
-        defer {
-            if sessionGeneration == googleDriveSessionGeneration {
-                isGoogleDriveSyncInProgress = false
-                isGoogleDriveSyncing = false
-            }
-        }
-
-        do {
-            let record = try await googleDriveBackupService.fetchLatestBackup()
-            guard isCurrentGoogleDriveSession(sessionGeneration) else { return }
-            guard let remoteBackup = record?.envelope else {
-                alertState = AppAlertState(
-                    title: ui.text("driveBackupNotFoundTitle"),
-                    message: ui.text("driveBackupNotFoundMessage")
-                )
-                return
-            }
-
-            guard contentRevision == revisionAtStart else {
-                alertState = AppAlertState(
-                    title: ui.text("driveRestoreChangedTitle"),
-                    message: ui.text("driveRestoreChangedMessage")
-                )
-                return
-            }
-
-            _ = await applyRemoteBackup(
-                remoteBackup,
-                expectedSessionGeneration: sessionGeneration
-            )
-        } catch {
-            guard sessionGeneration == googleDriveSessionGeneration else { return }
-            alertState = AppAlertState(
-                title: ui.text("driveRestoreFailedTitle"),
-                message: ui.errorDescription(error)
-            )
         }
     }
 
@@ -521,7 +451,8 @@ final class BudgetStore: ObservableObject {
         var business = budgets[businessIndex]
         let destinationIndex: Int
         if let index = business.sections.firstIndex(where: {
-            $0.kind == .expense && $0.allowedCurrencies.contains(entry.currency)
+            $0.kind == .expense && !isSectionHidden($0.id, in: .business)
+                && $0.allowedCurrencies.contains(entry.currency)
                 && $0.items.count < BudgetContentLimits.maximumEntriesPerSection
         }) {
             destinationIndex = index
@@ -530,55 +461,34 @@ final class BudgetStore: ObservableObject {
                 showSectionLimitAlert()
                 return false
             }
-            business.sections.append(BudgetSection(
+            var destination = BudgetSection(
                 title: "Salary",
                 kind: .expense,
                 icon: "person.crop.circle",
                 allowedCurrencies: allowedCurrencies(for: .business, kind: .expense),
                 showsCurrencySubtitle: true,
                 items: []
-            ))
+            )
+            if !destination.allowedCurrencies.contains(entry.currency) { destination.allowedCurrencies.append(entry.currency) }
+            var number = 2
+            while UIStrings.hasDuplicateTitle(for: destination, in: business) {
+                destination.title = "Salary \(number)"
+                number += 1
+            }
+            business.sections.append(destination)
             destinationIndex = business.sections.count - 1
         }
         business.sections[destinationIndex].items.append(entry)
         updatedBudgets[businessIndex] = business
         updatedBudgets[polandIndex].sections[sourceIndex].items.removeAll { $0.id == entryID }
         Self.normalizeCurrencies(in: &updatedBudgets[polandIndex].sections[sourceIndex], for: .poland)
-        guard persist(updatedBudgets) else { return false }
-        budgets = updatedBudgets
-        markLocalStateChanged()
-        return true
+        return submit(updatedBudgets)
     }
 
     func metrics(for budget: BudgetModel) -> BudgetMetrics {
-        let income = totalAmount(for: budget, kind: .income, using: rateBook)
-        let expenses = totalAmount(for: budget, kind: .expense, using: rateBook)
-        let balance = income.amount - expenses.amount
-        let remainder = SalaryTaxDetails.double(SalaryTaxDetails.rounded(balance))
         let payday = upcomingPayday(for: budget)
-        let daysUntilPayday = remainingDays(until: payday)
-
-        let primaryValue: Double
-        switch budget.summaryMode {
-        case .dailyAllowance:
-            if payday == nil {
-                primaryValue = 0
-            } else {
-                let divisor = max(daysUntilPayday, 1)
-                primaryValue = SalaryTaxDetails.double(SalaryTaxDetails.rounded(balance / Decimal(divisor)))
-            }
-        case .balance:
-            primaryValue = remainder
-        }
-
-        return BudgetMetrics(
-            totalIncome: SalaryTaxDetails.double(SalaryTaxDetails.rounded(income.amount)),
-            totalExpenses: SalaryTaxDetails.double(SalaryTaxDetails.rounded(expenses.amount)),
-            remainder: remainder,
-            primaryValue: primaryValue,
-            daysUntilPayday: daysUntilPayday,
-            excludedEntryCount: income.excludedEntryCount + expenses.excludedEntryCount
-        )
+        return BudgetMetrics(budget: budget, linkedSalaries: budget.id == .poland ? businessSalaries : [],
+                             rates: rateBook, hasPayday: payday != nil, daysUntilPayday: remainingDays(until: payday))
     }
 
     func upcomingPayday(for budget: BudgetModel) -> Date? {
@@ -651,10 +561,11 @@ final class BudgetStore: ObservableObject {
         return replaceBudget(budget)
     }
 
-    func deleteSection(_ sectionID: UUID, from budgetID: BudgetID) {
-        guard var budget = mutableBudget(for: budgetID) else { return }
+    @discardableResult
+    func deleteSection(_ sectionID: UUID, from budgetID: BudgetID) -> Bool {
+        guard var budget = mutableBudget(for: budgetID) else { return false }
         budget.sections.removeAll { $0.id == sectionID }
-        replaceBudget(budget)
+        return replaceBudget(budget)
     }
 
     @discardableResult
@@ -731,7 +642,17 @@ final class BudgetStore: ObservableObject {
             )
             return false
         }
-        let roundedAmount = SalaryTaxDetails.roundedMoney(effectiveAmount)
+        let unchanged = existingEntry.flatMap { entry in
+            !entry.usesSalaryTax && resolvedTaxDetails == nil && currency == entry.currency
+                && (amount == entry.amount || amount == SalaryTaxDetails.roundedMoney(entry.amount)) ? entry.amount : nil
+        }
+        let roundedAmount = unchanged ?? SalaryTaxDetails.roundedMoney(effectiveAmount)
+        guard unchanged != nil || (resolvedTaxDetails?.grossAmount ?? amount) <= BudgetContentLimits.maximumInputAmount
+                || (existingEntry?.currency == currency && existingEntry?.grossAmount == resolvedTaxDetails?.grossAmount
+                    && existingEntry?.usesSalaryTax == true && resolvedTaxDetails != nil) else {
+            alertState = AppAlertState(title: ui.amount, message: ui.text("amountMaximum"))
+            return false
+        }
         guard roundedAmount.isFinite, roundedAmount > 0 else {
             alertState = AppAlertState(
                 title: ui.text("nonPositiveAmountTitle"),
@@ -780,18 +701,19 @@ final class BudgetStore: ObservableObject {
         return replaceBudget(budget)
     }
 
-    func deleteEntry(_ entryID: UUID, from sectionID: UUID, in budgetID: BudgetID, expectedEntry: BudgetEntry? = nil) {
+    @discardableResult
+    func deleteEntry(_ entryID: UUID, from sectionID: UUID, in budgetID: BudgetID, expectedEntry: BudgetEntry? = nil) -> Bool {
         guard var budget = mutableBudget(for: budgetID),
               let sectionIndex = budget.sections.firstIndex(where: { $0.id == sectionID }),
               let entryIndex = budget.sections[sectionIndex].items.firstIndex(where: { $0.id == entryID }),
               expectedEntry == nil || budget.sections[sectionIndex].items[entryIndex] == expectedEntry else {
             alertState = ui.changedDataAlert
-            return
+            return false
         }
 
         budget.sections[sectionIndex].items.remove(at: entryIndex)
         Self.normalizeCurrencies(in: &budget.sections[sectionIndex], for: budgetID)
-        replaceBudget(budget)
+        return replaceBudget(budget)
     }
 
     private var sectionCount: Int {
@@ -822,7 +744,7 @@ final class BudgetStore: ObservableObject {
     }
 
     func setTheme(_ theme: AppTheme) {
-        guard !needsStorageRecovery else { showStorageRecoveryAlert(); return }
+        guard canEdit else { showStorageRecoveryAlert(); return }
         guard settings.theme != theme else { return }
         settings.theme = theme
         persistSettings()
@@ -830,7 +752,7 @@ final class BudgetStore: ObservableObject {
     }
 
     func updateAnnualWithdrawal(_ withdrawal: AnnualWithdrawal) -> Bool {
-        guard !needsStorageRecovery else { return false }
+        guard canEdit else { return false }
         var rounded = withdrawal
         if rounded.updatedAt == nil { rounded.updatedAtUTCOffset = nil }
         guard rounded.isValid else { return false }
@@ -854,7 +776,7 @@ final class BudgetStore: ObservableObject {
     }
 
     func moveTabs(fromOffsets: IndexSet, toOffset: Int) {
-        guard !needsStorageRecovery else { showStorageRecoveryAlert(); return }
+        guard canEdit else { showStorageRecoveryAlert(); return }
         var order = settings.tabOrder
         order.move(fromOffsets: fromOffsets, toOffset: toOffset)
         let normalizedOrder = Self.normalizedTabOrder(order)
@@ -869,7 +791,7 @@ final class BudgetStore: ObservableObject {
     }
 
     func setSystemBlock(_ block: DashboardSystemBlock, hidden: Bool, in budgetID: BudgetID) {
-        guard !needsStorageRecovery else { showStorageRecoveryAlert(); return }
+        guard canEdit else { showStorageRecoveryAlert(); return }
         guard isSystemBlockHidden(block, in: budgetID) != hidden else { return }
         var hiddenBlocks = settings.hiddenSystemBlocksByBudget[budgetID.rawValue] ?? []
         if hidden {
@@ -893,7 +815,7 @@ final class BudgetStore: ObservableObject {
     }
 
     func setSection(_ sectionID: UUID, hidden: Bool, in budgetID: BudgetID) {
-        guard !needsStorageRecovery else { showStorageRecoveryAlert(); return }
+        guard canEdit else { showStorageRecoveryAlert(); return }
         guard budget(for: budgetID).sections.contains(where: { $0.id == sectionID }) else { return }
         guard isSectionHidden(sectionID, in: budgetID) != hidden else { return }
         var hiddenSections = settings.hiddenSectionIDsByBudget[budgetID.rawValue] ?? []
@@ -918,6 +840,12 @@ final class BudgetStore: ObservableObject {
         await refreshRates([budgetID: panel], silently: silently)
     }
 
+    func refreshAllRates() async {
+        var requests: [BudgetID: ExchangePanel] = [:]
+        for budget in budgets { requests[budget.id] = budget.exchangePanel }
+        await refreshRates(requests, silently: false)
+    }
+
     func refreshStaleRates(now: Date = Date()) async {
         var requests: [BudgetID: ExchangePanel] = [:]
         for budget in budgets {
@@ -929,94 +857,117 @@ final class BudgetStore: ObservableObject {
     }
 
     private func refreshRates(_ panels: [BudgetID: ExchangePanel], silently: Bool) async {
+        #if DEBUG
+        guard !ProcessInfo.processInfo.arguments.contains("-ExpensesUITest") else { return }
+        #endif
         let requests = panels.filter { !refreshingBudgets.contains($0.key) }
         guard !needsStorageRecovery, !requests.isEmpty, !Task.isCancelled else { return }
+        let generation = rateGeneration
         refreshingBudgets.formUnion(requests.keys)
-        defer { refreshingBudgets.subtract(requests.keys) }
+        defer { if generation == rateGeneration { refreshingBudgets.subtract(requests.keys) } }
 
         let service = exchangeRateService
-        typealias Result = (BudgetID, ExchangeRateService.Update?)
-        let updates = await withTaskGroup(of: Result.self) { group in
-            for (id, panel) in requests {
-                group.addTask {
-                    let result = try? await service.fetchUpdate(for: panel.provider, allowingCachedNBP: silently)
-                    return (id, result)
-                }
+        let feeds = Set(requests.values.flatMap { service.feeds(for: $0.provider) })
+        pendingFeeds.formUnion(feeds)
+        typealias Result = (ExchangeRateService.Feed, [ExchangeQuote]?)
+        let results = await withTaskGroup(of: Result.self) { group in
+            for feed in feeds {
+                group.addTask { (feed, try? await service.fetch(feed, allowingCachedNBP: silently)) }
             }
-            var successful: [BudgetID: ExchangeRateService.Update] = [:]
-            for await (id, update) in group { successful[id] = update }
-            return successful
-        }
-        guard !Task.isCancelled, !needsStorageRecovery else { return }
-        if updates.isEmpty {
-            if !silently {
-                alertState = AppAlertState(title: ui.text("ratesRefreshFailedTitle"),
-                                           message: ui.text("ratesRefreshFailedMessage"))
+            var completed: [ExchangeRateService.Feed: [ExchangeQuote]] = [:]
+            for await (feed, quotes) in group {
+                guard generation == rateGeneration else { continue }
+                pendingFeeds.remove(feed)
+                feedProgress[feed] = quotes != nil
+                completed[feed] = quotes
             }
-            return
+            return completed
         }
 
-        // Merge into the current entries, not the snapshot taken before the requests.
-        // A restore may also have replaced the panel while the network was busy.
+        guard !Task.isCancelled, generation == rateGeneration, !needsStorageRecovery else { return }
+        // A foreground edit owns the primary until its write completes.
+        while isSaving { await withCheckedContinuation { saveWaiters.append($0) } }
+        guard !Task.isCancelled, generation == rateGeneration, canEdit else { return }
         var candidate = budgets
         for index in candidate.indices {
             let id = candidate[index].id
-            guard let update = updates[id], let original = requests[id],
-                  candidate[index].exchangePanel == original else { continue }
-            candidate[index].exchangePanel = update.applying(to: original)
+            guard let original = requests[id], candidate[index].exchangePanel == original else { continue }
+            let quotes = service.feeds(for: original.provider).flatMap { results[$0] ?? [] }
+            guard !quotes.isEmpty else { continue }
+            candidate[index].exchangePanel = ExchangeRateService.Update(quotes: quotes).applying(to: original)
         }
-        if candidate != budgets {
-            guard persist(candidate) else { return }
-            budgets = candidate
-            scheduleAutomaticLocalBackup()
-        }
-        if !silently, let source = updates.values.first?.unavailableSource {
+        if candidate != budgets { _ = await write(candidate, ratesOnly: true) }
+        let failed = feeds.filter { results[$0] == nil }.map(\.rawValue).sorted()
+        if !silently, !failed.isEmpty {
             alertState = AppAlertState(title: ui.text("partialRateRefreshTitle"),
-                                       message: ui.text("partialRateRefreshMessage", source))
+                                       message: ui.text("failedFeeds", failed.joined(separator: ", ")))
         }
+    }
+
+    private var saveWaiters: [CheckedContinuation<Void, Never>] = []
+
+    private func finishSaving() {
+        isSaving = false
+        let waiting = saveWaiters
+        saveWaiters.removeAll()
+        for waiter in waiting { waiter.resume() }
     }
 
     func handleAppActivation() async {
         guard !isHandlingAppActivation else { return }
         isHandlingAppActivation = true
         defer { isHandlingAppActivation = false }
-        // File protection may have made the primary file unreadable during a locked launch.
-        if needsStorageRecovery {
-            guard reloadPrimaryIfAvailable() else { return }
-        }
-
-        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
-            return
-        }
-
-        async let rates: Void = refreshStaleRates()
-        await syncWithFolder()
-        await rates
+        if needsStorageRecovery, !(await reloadPrimaryIfAvailable()) { return }
+        if hasPendingBackup { await flushPendingBackup() }
+        guard !isOffline else { return }
+        await refreshStaleRates()
     }
 
-    private func reloadPrimaryIfAvailable() -> Bool {
-        let savedSettings = Self.loadSettings(from: userDefaults, backups: localBackupService, primaryExists: true)
-        if needsSettingsRecovery && savedSettings == nil { return false }
-        guard case let .loaded(saved) = persistence.loadBudgets() else { return false }
-        guard let savedSettings else {
-            budgets = Self.normalizedBudgets(Self.hydratedBudgets(from: saved))
-            needsSettingsRecovery = true
-            showStorageRecoveryAlert()
+    private var isOffline: Bool {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-ExpensesUITest") { return true }
+        #endif
+        return ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    }
+
+    private func reloadPrimaryIfAvailable() async -> Bool {
+        guard !isSaving else { return false }
+        isSaving = true
+        defer { finishSaving() }
+        do {
+            let backups = localBackupService
+            let completedID = userDefaults.string(forKey: Self.completedRestoreKey)
+            let startup = try await persistence.perform {
+                Startup.read($0, backups: backups, existing: true, completedID: completedID)
+            }
+            primaryIdentity = startup.identity
+            guard case .loaded(let saved) = startup.result else { return false }
+            if let replay = startup.replay {
+                try Self.replay(replay, into: userDefaults)
+                try await persistence.perform { try $0.finishRestore() }
+            }
+            guard let savedSettings = Self.loadSettings(from: userDefaults, hasBackups: startup.hasBackups) else {
+                budgets = saved
+                needsSettingsRecovery = true
+                showStorageRecoveryAlert()
+                return false
+            }
+            resumeUsingPrimary(saved, settings: savedSettings)
+            return true
+        } catch {
+            primaryIdentity = .unavailable
+            reportSaveFailure(error)
             return false
         }
-        return resumeUsingPrimary(saved, settings: savedSettings)
     }
 
-    private func resumeUsingPrimary(_ saved: [BudgetModel], settings savedSettings: AppSettings) -> Bool {
-        let restored = Self.normalizedBudgets(Self.hydratedBudgets(from: saved))
-        guard restored == saved || persist(restored, recovering: true) else { return false }
-
+    private func resumeUsingPrimary(_ saved: [BudgetModel], settings savedSettings: AppSettings) {
         contentRevision &+= 1
-        budgets = restored
-        settings = Self.normalizedSettings(savedSettings, budgets: restored)
-        selectedBudgetID = Self.restoredSelectedBudgetID(from: userDefaults, budgets: restored)
-        lastLocalChangeAt = Self.initialLocalChangeDate(from: userDefaults, persistence: persistence,
-                                                       budgets: restored, settings: settings)
+        budgets = saved
+        settings = Self.normalizedSettings(savedSettings, budgets: saved)
+        selectedBudgetID = Self.restoredSelectedBudgetID(from: userDefaults, budgets: saved)
+        lastLocalChangeAt = Self.initialLocalChangeDate(from: userDefaults, identity: primaryIdentity,
+                                                       budgets: saved, settings: settings)
         needsStorageRecovery = false
         needsSettingsRecovery = false
         alertState = nil
@@ -1025,7 +976,6 @@ final class BudgetStore: ObservableObject {
         persistLastLocalChangeAt()
         userDefaults.set(Self.currentStorageVersion, forKey: Self.storageVersionKey)
         scheduleAutomaticLocalBackup(immediate: true, refreshesMetadataOnCompletion: true)
-        return true
     }
 
     func restoreSettingsFromLatestBackup() {
@@ -1033,7 +983,7 @@ final class BudgetStore: ObservableObject {
         Task {
             do {
                 let backup = try await localBackupService.loadLatestAvailableBackupAsync()
-                recoverSettings(backup.settings)
+                await restoreSettings(backup.settings)
             } catch {
                 guard needsSettingsRecovery else { return }
                 showLocalBackupError(error, titleKey: "restoreSettingsFailed")
@@ -1042,57 +992,37 @@ final class BudgetStore: ObservableObject {
     }
 
     func resetUnreadableSettings() {
-        recoverSettings(AppSettings())
+        guard needsSettingsRecovery, !isSaving, persistence.identity().matches(primaryIdentity),
+              case let .loaded(current) = persistence.loadBudgets(),
+              persistence.identity().matches(primaryIdentity) else { return }
+        recoverSettings(AppSettings(), current: current)
     }
 
-    private func recoverSettings(_ recovered: AppSettings) {
-        guard needsSettingsRecovery else { return }
-        guard case let .loaded(current) = persistence.loadBudgets() else {
-            needsSettingsRecovery = false
-            showStorageRecoveryAlert()
-            return
-        }
+    func restoreSettings(_ recovered: AppSettings, revision: UInt64? = nil) async {
+        guard needsSettingsRecovery, !isSaving, revision == nil || contentRevision == revision
+        else { showLocalRestoreRaceAlert(); return }
+        isSaving = true
+        defer { finishSaving() }
+        let expected = primaryIdentity
+        guard let current = try? await persistence.perform({ storage -> [BudgetModel]? in
+            guard storage.identity().matches(expected), case .loaded(let current) = storage.loadBudgets(),
+                  storage.identity().matches(expected) else { return nil }
+            return current
+        }) else { showLocalRestoreRaceAlert(); return }
+        recoverSettings(recovered, current: current)
+    }
+
+    private func recoverSettings(_ recovered: AppSettings, current: [BudgetModel]) {
+        guard recovered.annualWithdrawal.isValid, needsSettingsRecovery else { return }
         preserveUnreadableSettings()
-        guard resumeUsingPrimary(current, settings: recovered) else { return }
+        resumeUsingPrimary(Self.normalizedBudgets(Self.hydratedBudgets(from: current)), settings: recovered)
         markLocalStateChanged()
-        alertState = AppAlertState(
-            title: ui.text("settingsRestoredTitle"),
-            message: ui.text("settingsRestoredMessage")
-        )
+        alertState = AppAlertState(title: ui.text("settingsRestoredTitle"), message: ui.text("settingsRestoredMessage"))
     }
 
     private func preserveUnreadableSettings() {
         guard needsSettingsRecovery, let original = userDefaults.object(forKey: Self.settingsKey) else { return }
-        userDefaults.set(original, forKey: "appSettingsBeforeRecovery")
-    }
-
-    private func totalAmount(
-        for budget: BudgetModel,
-        kind: SectionKind,
-        using rateBook: ExchangeRateBook
-    ) -> (amount: Decimal, excludedEntryCount: Int) {
-        var total = Decimal.zero
-        var excludedEntryCount = 0
-        func include(_ entry: BudgetEntry) {
-            // Salary storage keeps net for backup compatibility; the company reserves gross.
-            let amount = budget.id == .business && kind == .expense && entry.usesSalaryTax
-                ? entry.grossAmount ?? entry.amount : entry.amount
-            guard let converted = rateBook.decimalConversion(for: amount, from: entry.currency, to: budget.baseCurrency)
-            else {
-                excludedEntryCount += 1
-                return
-            }
-            let sum = total + converted
-            guard !sum.isNaN else { excludedEntryCount += 1; return }
-            total = sum
-        }
-        for section in budget.sections where section.kind == kind {
-            section.items.forEach(include)
-        }
-        if budget.id == .poland && kind == .income {
-            businessSalaries.forEach(include)
-        }
-        return (total, excludedEntryCount)
+        userDefaults.set(original, forKey: Self.originalSettingsKey)
     }
 
     private func mutableBudget(for budgetID: BudgetID) -> BudgetModel? {
@@ -1103,34 +1033,75 @@ final class BudgetStore: ObservableObject {
     private func replaceBudget(_ budget: BudgetModel) -> Bool {
         guard let index = budgets.firstIndex(where: { $0.id == budget.id }) else { return false }
         guard budgets[index] != budget else { return true }
-        let removedSections = budget.sections.count < budgets[index].sections.count
         var updatedBudgets = budgets
         updatedBudgets[index] = budget
-        guard persist(updatedBudgets) else { return false }
-        budgets = updatedBudgets
-        if removedSections { normalizeSettingsIfNeeded() }
-
-        markLocalStateChanged()
-
-        return true
+        return submit(updatedBudgets)
     }
 
+    // One UI operation prepares a value synchronously. Nothing is published or backed
+    // up until its serialized primary write succeeds. Never suspend while preparing.
     @discardableResult
-    private func persist(_ candidate: [BudgetModel]? = nil, recovering: Bool = false) -> Bool {
-        guard !needsStorageRecovery || recovering else {
-            showStorageRecoveryAlert()
-            return false
+    func edit(_ operation: () -> Bool) async -> Bool {
+        while isSaving { await withCheckedContinuation { saveWaiters.append($0) } }
+        guard !Task.isCancelled, canEdit, !preparingEdit else { alertState = ui.changedDataAlert; return false }
+        preparedEdit = nil
+        preparingEdit = true
+        let accepted = operation()
+        preparingEdit = false
+        let candidate = preparedEdit
+        preparedEdit = nil
+        guard accepted else { return false }
+        guard let candidate else { return true }
+        return await write(candidate)
+    }
+
+    private func submit(_ candidate: [BudgetModel]) -> Bool {
+        guard canEdit else { showStorageRecoveryAlert(); return false }
+        if preparingEdit {
+            guard preparedEdit == nil else { return false }
+            preparedEdit = candidate
+            return true
         }
         do {
-            try persistence.saveBudgets(candidate ?? budgets)
+            primaryIdentity = try persistence.saveBudgets(candidate, expected: primaryIdentity)
+            publish(candidate)
             return true
         } catch {
-            alertState = AppAlertState(
-                title: ui.text("saveFailedTitle"),
-                message: ui.errorDescription(error)
-            )
+            reportSaveFailure(error)
             return false
         }
+    }
+
+    private func write(_ candidate: [BudgetModel], ratesOnly: Bool = false) async -> Bool {
+        guard canEdit else { return false }
+        isSaving = true
+        defer { finishSaving() }
+        do {
+            let expected = primaryIdentity
+            primaryIdentity = try await persistence.perform { storage in
+                try storage.saveBudgets(candidate, expected: expected)
+            }
+            if ratesOnly {
+                budgets = candidate
+                scheduleAutomaticLocalBackup()
+            } else {
+                publish(candidate)
+            }
+            return true
+        } catch {
+            reportSaveFailure(error)
+            return false
+        }
+    }
+
+    private func publish(_ candidate: [BudgetModel]) {
+        budgets = candidate
+        normalizeSettingsIfNeeded()
+        markLocalStateChanged()
+    }
+
+    private func reportSaveFailure(_ error: Error) {
+        alertState = AppAlertState(title: ui.text("saveFailedTitle"), message: ui.errorDescription(error))
     }
 
     private func persistSettings() {
@@ -1145,7 +1116,12 @@ final class BudgetStore: ObservableObject {
     }
 
     private func persistLastLocalChangeAt() {
-        userDefaults.set(lastLocalChangeAt.timeIntervalSince1970, forKey: Self.lastLocalChangeKey)
+        Self.persistChangeDate(lastLocalChangeAt, into: userDefaults)
+    }
+
+    private static func persistChangeDate(_ date: Date, into defaults: UserDefaults) {
+        defaults.set(date.timeIntervalSince1970, forKey: lastLocalChangeKey)
+        defaults.set(BackupTimestamp.referenceSecondsIfNeeded(date), forKey: lastLocalChangeSecondsKey)
     }
 
     private func markLocalStateChanged() {
@@ -1154,237 +1130,10 @@ final class BudgetStore: ObservableObject {
         lastLocalChangeAt = Date()
         persistLastLocalChangeAt()
         scheduleAutomaticLocalBackup()
-
-        scheduleFolderSync()
     }
 
-    func retryFolderSync() async {
-        await syncWithFolder()
-    }
-
-    func selectSyncFolder(_ url: URL) async {
-        folderSyncGeneration += 1
-        let generation = folderSyncGeneration
-        pendingFolderSyncTask?.cancel()
-        changingSyncFolder = true
-        do {
-            let folderName = try await folderSyncService.selectFolder(url, generation: generation)
-            guard generation == folderSyncGeneration else { return }
-            changingSyncFolder = false
-            // Another selection may have committed its bookmark before this task resumed.
-            lastFolderSyncFingerprint = userDefaults.string(forKey: FolderSyncService.fingerprintKey)
-            lastFolderSyncAt = userDefaults.object(forKey: FolderSyncService.lastSyncDateKey) as? Date
-            folderConflict = nil
-            folderSyncError = nil
-            selectedSyncFolderName = folderName
-            await syncWithFolder()
-        } catch {
-            guard generation == folderSyncGeneration else { return }
-            changingSyncFolder = false
-            folderSyncError = error
-        }
-    }
-
-    func disconnectSyncFolder() async {
-        folderSyncGeneration += 1
-        let generation = folderSyncGeneration
-        pendingFolderSyncTask?.cancel()
-        changingSyncFolder = true
-        await folderSyncService.disconnect(generation: generation)
-        guard generation == folderSyncGeneration else { return }
-        changingSyncFolder = false
-        selectedSyncFolderName = nil
-        lastFolderSyncFingerprint = nil
-        lastFolderSyncAt = nil
-        folderConflict = nil
-        folderSyncError = nil
-    }
-
-    func useFolderBackup(confirmedConflict: FolderConflict? = nil) async {
-        await syncWithFolder(resolution: .useFolder, confirmedConflict: confirmedConflict)
-    }
-
-    func keepLocalDataInFolder(confirmedConflict: FolderConflict? = nil) async {
-        await syncWithFolder(resolution: .keepLocal, confirmedConflict: confirmedConflict)
-    }
-
-    private enum FolderSyncResolution {
-        case useFolder
-        case keepLocal
-    }
-
-    private func scheduleFolderSync() {
-        guard selectedSyncFolderName != nil else { return }
-        pendingFolderSyncTask?.cancel()
-        pendingFolderSyncTask = Task { [weak self] in
-            do {
-                try await Task.sleep(nanoseconds: Self.syncDebounceNanoseconds)
-            } catch {
-                return
-            }
-            await self?.syncWithFolder()
-        }
-    }
-
-    private func syncWithFolder(
-        resolution: FolderSyncResolution? = nil,
-        confirmedConflict: FolderConflict? = nil
-    ) async {
-        guard !needsStorageRecovery else { return }
-        guard selectedSyncFolderName != nil, !changingSyncFolder else { return }
-        guard !isFolderSyncInProgress else {
-            if resolution == nil {
-                needsFolderSyncAfterCurrent = true
-            } else {
-                alertState = AppAlertState(
-                    title: ui.text("folderAlreadySyncingTitle"),
-                    message: ui.text("folderAlreadySyncingMessage")
-                )
-            }
-            return
-        }
-
-        isFolderSyncInProgress = true
-        isFolderSyncing = true
-        let syncGeneration = folderSyncGeneration
-        defer {
-            isFolderSyncInProgress = false
-            isFolderSyncing = false
-            if needsFolderSyncAfterCurrent {
-                needsFolderSyncAfterCurrent = false
-                scheduleFolderSync()
-            }
-        }
-
-        do {
-            do {
-                try await performFolderSync(resolution: resolution, confirmedConflict: confirmedConflict,
-                                            syncGeneration: syncGeneration)
-            } catch FolderSyncService.SyncError.conflict where resolution == nil {
-                // A stale read is not necessarily a conflict. The other device may have
-                // written the same change while this device was preparing to upload.
-                guard syncGeneration == folderSyncGeneration else { return }
-                try await performFolderSync(resolution: nil, confirmedConflict: nil, syncGeneration: syncGeneration)
-            }
-        } catch {
-            guard syncGeneration == folderSyncGeneration else { return }
-            folderConflict = nil
-            switch error as? FolderSyncService.SyncError {
-            case .localChanged:
-                if resolution == nil { needsFolderSyncAfterCurrent = true }
-                folderSyncError = nil
-                showLocalRestoreRaceAlert()
-            default:
-                folderSyncError = error
-            }
-        }
-    }
-
-    private func performFolderSync(
-        resolution: FolderSyncResolution?,
-        confirmedConflict: FolderConflict?,
-        syncGeneration: Int
-    ) async throws {
-        let revisionBeforeRead = contentRevision
-        let remote = try await folderSyncService.fetchState(generation: syncGeneration)
-        guard syncGeneration == folderSyncGeneration else { return }
-        if let confirmedConflict {
-            guard confirmedConflict.folderGeneration == syncGeneration,
-                  confirmedConflict.changeTag == remote?.changeTag else {
-                throw FolderSyncService.SyncError.conflict
-            }
-            guard confirmedConflict.revision == contentRevision else {
-                throw FolderSyncService.SyncError.localChanged
-            }
-        }
-        if resolution != nil, revisionBeforeRead != contentRevision {
-            throw FolderSyncService.SyncError.localChanged
-        }
-
-        let revisionAtStart = contentRevision
-        let local = makeFolderSyncEnvelope()
-        let fingerprints = try await Self.folderSyncFingerprints(
-            local: local,
-            remote: remote?.envelope,
-            anchor: lastFolderSyncFingerprint
-        )
-        guard syncGeneration == folderSyncGeneration else { return }
-        guard contentRevision == revisionAtStart else { throw FolderSyncService.SyncError.localChanged }
-
-        if resolution == .useFolder {
-            guard let remote, let remoteFingerprint = fingerprints.remote else {
-                throw FolderSyncService.SyncError.missingBackup
-            }
-            try await restoreFolderBackup(
-                remote, remoteFingerprint: remoteFingerprint, revisionAtStart: revisionAtStart,
-                syncGeneration: syncGeneration
-            )
-            return
-        }
-        if resolution == .keepLocal, let remote {
-            let result = try await localBackupService.createSnapshotAsync(
-                remote.envelope, label: "before-folder-replace"
-            )
-            applyLocalBackupMetadata(result.metadata)
-            guard syncGeneration == folderSyncGeneration else { return }
-            guard contentRevision == revisionAtStart else { throw FolderSyncService.SyncError.localChanged }
-        }
-
-        let decision = resolution == .keepLocal ? .upload : Self.folderSyncDecision(
-            localFingerprint: fingerprints.local,
-            remoteFingerprint: fingerprints.remote,
-            lastSyncedFingerprint: fingerprints.anchor,
-            hasMeaningfulLocalContent: Self.hasMeaningfulLocalContent(budgets: budgets, settings: settings)
-        )
-        switch decision {
-        case .download:
-            guard let remote, let remoteFingerprint = fingerprints.remote else { return }
-            try await restoreFolderBackup(
-                remote, remoteFingerprint: remoteFingerprint, revisionAtStart: revisionAtStart,
-                syncGeneration: syncGeneration
-            )
-        case .upload:
-            try await folderSyncService.saveState(local, expectedChangeTag: remote?.changeTag, generation: syncGeneration)
-            guard syncGeneration == folderSyncGeneration else { return }
-            rememberFolderSync(fingerprints.local)
-        case .noop:
-            if let remoteFingerprint = fingerprints.remote {
-                rememberFolderSync(Self.syncAnchor(local: fingerprints.local, remote: remoteFingerprint))
-            } else {
-                folderConflict = nil
-                folderSyncError = nil
-            }
-        case .conflict:
-            guard let remote else { return }
-            folderConflict = FolderConflict(changeTag: remote.changeTag, revision: revisionAtStart,
-                                            folderGeneration: syncGeneration)
-            folderSyncError = nil
-        }
-    }
-
-    nonisolated static func folderSyncDecision(
-        localFingerprint: String,
-        remoteFingerprint: String?,
-        lastSyncedFingerprint: String?,
-        hasMeaningfulLocalContent: @autoclosure () -> Bool
-    ) -> SyncDecision {
-        guard let remoteFingerprint else {
-            return lastSyncedFingerprint != nil || hasMeaningfulLocalContent() ? .upload : .noop
-        }
-        if localFingerprint == remoteFingerprint { return .noop }
-        if let lastSyncedFingerprint {
-            return decisionSinceSync(local: localFingerprint, remote: remoteFingerprint, anchor: lastSyncedFingerprint)
-        }
-        return hasMeaningfulLocalContent() ? .conflict : .download
-    }
-
-    private func restoreFolderBackup(
-        _ remote: FolderSyncRecord,
-        remoteFingerprint: String,
-        revisionAtStart: UInt64,
-        syncGeneration: Int
-    ) async throws {
-        var restoredBackup = remote.envelope
+    private func preservingOmittedBudgets(in backup: AppBackupEnvelope) -> AppBackupEnvelope {
+        var restoredBackup = backup
         let includedIDs = Set(restoredBackup.budgets.map(\.id))
         let omitted = budgets.filter { !includedIDs.contains($0.id) }
         let preserved = omitted.filter { budget in
@@ -1412,482 +1161,21 @@ final class BudgetStore: ObservableObject {
                 restoredBackup.settings.annualWithdrawal = settings.annualWithdrawal
             }
         }
-        restoredBackup.budgets = Self.normalizedBudgets(Self.hydratedBudgets(from: restoredBackup.budgets))
-        restoredBackup.settings = Self.normalizedSettings(restoredBackup.settings, budgets: restoredBackup.budgets)
-        restoredBackup.selectedBudgetID = selectedBudgetID
-        guard LocalBackupService.hasValidContents(restoredBackup) else {
-            throw FolderSyncService.SyncError.invalidBackup
-        }
-        let restoredFingerprint = try await Self.folderSyncFingerprints(local: restoredBackup, remote: nil, anchor: nil).local
-        guard syncGeneration == folderSyncGeneration else { throw FolderSyncService.SyncError.sessionChanged }
-        guard contentRevision == revisionAtStart else { throw FolderSyncService.SyncError.localChanged }
-
-        try await saveRecoverySnapshot(label: "before-folder-restore")
-        let latestTag = try await folderSyncService.fetchState(generation: syncGeneration)?.changeTag
-        guard syncGeneration == folderSyncGeneration else {
-            throw FolderSyncService.SyncError.sessionChanged
-        }
-        guard contentRevision == revisionAtStart else {
-            throw FolderSyncService.SyncError.localChanged
-        }
-        guard latestTag == remote.changeTag else { throw FolderSyncService.SyncError.conflict }
-        restoredBackup.budgets = mergedBudgetsPreservingLocalRuntimeData(from: restoredBackup.budgets)
-        restoredBackup.selectedBudgetID = selectedBudgetID
-        guard applyLocalBackup(restoredBackup, scheduleSync: false) else {
-            throw FolderSyncService.SyncError.invalidBackup
-        }
-        rememberFolderSync(Self.syncAnchor(local: restoredFingerprint, remote: remoteFingerprint))
+        return restoredBackup
     }
 
-    private func makeFolderSyncEnvelope() -> AppBackupEnvelope {
-        AppBackupEnvelope(updatedAt: lastLocalChangeAt, budgets: Self.syncableBudgets(from: budgets),
-                          settings: settings, selectedBudgetID: selectedBudgetID)
-    }
-
-    private func rememberFolderSync(_ fingerprint: String?) {
-        lastFolderSyncFingerprint = fingerprint
-        if let fingerprint {
-            userDefaults.set(fingerprint, forKey: FolderSyncService.fingerprintKey)
+    private func restoredBudgets(from saved: [BudgetModel]) -> [BudgetModel] {
+        var restored = Self.normalizedBudgets(Self.hydratedBudgets(from: saved))
+        for index in restored.indices where restored[index].exchangePanel?.quotes.isEmpty != false {
+            let id = restored[index].id
+            guard let cached = budgets.first(where: { $0.id == id })?.exchangePanel else { continue }
+            var panel = restored[index].exchangePanel ?? cached
+            panel.quotes = cached.quotes
+            panel.updatedAt = cached.updatedAt
+            panel.discardFutureQuotes()
+            restored[index].exchangePanel = panel
         }
-        folderConflict = nil
-        folderSyncError = nil
-        let date = Date()
-        lastFolderSyncAt = date
-        userDefaults.set(date, forKey: FolderSyncService.lastSyncDateKey)
-    }
-
-    private nonisolated static func folderSyncFingerprints(
-        local: AppBackupEnvelope,
-        remote: AppBackupEnvelope?,
-        anchor: String?
-    ) async throws -> (local: String, remote: String?, anchor: String?) {
-        guard let localHash = syncStateFingerprint(budgets: local.budgets, settings: local.settings) else {
-            throw FolderSyncService.SyncError.invalidBackup
-        }
-        guard let remote else { return (localHash, nil, anchor) }
-        guard let remoteHash = syncStateFingerprint(budgets: remote.budgets, settings: remote.settings) else {
-            throw FolderSyncService.SyncError.invalidBackup
-        }
-        let migrated = migratedSyncAnchor(anchor, local: (localHash, local.budgets, local.settings),
-                                          remote: (remoteHash, remote.budgets, remote.settings))
-        return (localHash, remoteHash, migrated)
-    }
-
-    private func scheduleGoogleDriveSync() {
-        pendingGoogleDriveSyncTask?.cancel()
-        pendingGoogleDriveSyncTask = Task { [weak self] in
-            do {
-                try await Task.sleep(nanoseconds: Self.syncDebounceNanoseconds)
-            } catch {
-                return
-            }
-
-            await self?.syncWithGoogleDrive()
-        }
-    }
-
-    private func syncWithGoogleDrive(
-        forceUploadIfRemoteMissing: Bool = false,
-        forceUploadOnConflict: Bool = false,
-        showsAlertOnFailure: Bool = false
-    ) async {
-        guard !needsStorageRecovery else { return }
-        guard googleDriveBackupService.isConfigured, googleDriveAccount != nil else { return }
-        guard !isGoogleDriveSyncInProgress else {
-            needsGoogleDriveSyncAfterCurrent = true
-            return
-        }
-        let sessionGeneration = googleDriveSessionGeneration
-        isGoogleDriveSyncInProgress = true
-        isGoogleDriveSyncing = true
-        defer {
-            if sessionGeneration == googleDriveSessionGeneration {
-                isGoogleDriveSyncInProgress = false
-                isGoogleDriveSyncing = false
-                if needsGoogleDriveSyncAfterCurrent {
-                    needsGoogleDriveSyncAfterCurrent = false
-                    scheduleGoogleDriveSync()
-                }
-            }
-        }
-
-        do {
-            let record = try await googleDriveBackupService.fetchLatestBackup()
-            guard isCurrentGoogleDriveSession(sessionGeneration) else { return }
-            let remoteBackup = record?.envelope
-            let revisionAtStart = contentRevision
-            let localBackup = makeGoogleDriveBackupEnvelope()
-            let decision = Self.googleDriveSyncDecision(
-                remoteBackup: remoteBackup,
-                localBackup: localBackup,
-                lastSuccessfulBackupAt: lastGoogleDriveBackupAt,
-                forceUploadIfRemoteMissing: forceUploadIfRemoteMissing,
-                hasMeaningfulLocalContent: Self.hasMeaningfulLocalContent(budgets: budgets, settings: settings),
-                lastSyncedStateFingerprint: lastGoogleDriveStateFingerprint
-            )
-
-            switch decision {
-            case .noop:
-                if let remoteBackup {
-                    rememberGoogleDriveSyncState(localBackup, remote: remoteBackup)
-                    lastGoogleDriveBackupAt = remoteBackup.backedUpAt
-                    googleDriveBackupService.rememberSuccessfulSync(at: remoteBackup.backedUpAt)
-                }
-                return
-            case .upload:
-                let uploadEnvelope = preparedBackupForUpload(from: localBackup)
-                let backupDate = try await googleDriveBackupService.uploadBackup(uploadEnvelope, replacing: record?.file)
-                guard isCurrentGoogleDriveSession(sessionGeneration) else { return }
-                lastGoogleDriveBackupAt = backupDate
-                rememberGoogleDriveSyncState(uploadEnvelope)
-            case .download:
-                if let remoteBackup {
-                    _ = await applyRemoteBackup(
-                        remoteBackup,
-                        expectedSessionGeneration: sessionGeneration,
-                        preserveSelectedBudget: true
-                    )
-                }
-            case .conflict:
-                if forceUploadOnConflict {
-                    if let remoteBackup {
-                        _ = try await saveGoogleDriveConflictSnapshot(
-                            remoteBackup,
-                            label: "google-drive-conflict-remote"
-                        )
-                        guard isCurrentGoogleDriveSession(sessionGeneration) else { return }
-                        guard revisionAtStart == contentRevision else {
-                            showLocalRestoreRaceAlert()
-                            return
-                        }
-                    }
-                    let uploadEnvelope = preparedBackupForUpload(from: localBackup)
-                    let backupDate = try await googleDriveBackupService.uploadBackup(uploadEnvelope, replacing: record?.file)
-                    guard isCurrentGoogleDriveSession(sessionGeneration) else { return }
-                    lastGoogleDriveBackupAt = backupDate
-                    rememberGoogleDriveSyncState(uploadEnvelope)
-                } else {
-                    let snapshotURL: URL
-                    do {
-                        snapshotURL = try await saveGoogleDriveConflictSnapshot(
-                            localBackup,
-                            label: "google-drive-conflict-local"
-                        )
-                    } catch {
-                        guard isCurrentGoogleDriveSession(sessionGeneration) else { return }
-                        showLocalBackupError(error, titleKey: "saveDriveConflictFailed")
-                        return
-                    }
-                    guard isCurrentGoogleDriveSession(sessionGeneration) else { return }
-                    let location = snapshotURL.lastPathComponent
-                    alertState = AppAlertState(
-                        title: ui.text("driveConflictTitle"),
-                        message: ui.text("driveConflictMessage", String(describing: location))
-                    )
-                }
-            }
-        } catch {
-            guard sessionGeneration == googleDriveSessionGeneration else { return }
-            let message = error.localizedDescription
-            print("Google Drive sync skipped: \(message)")
-
-            if showsAlertOnFailure {
-                alertState = AppAlertState(
-                    title: ui.text("driveSyncFailedTitle"),
-                    message: ui.errorDescription(error)
-                )
-            }
-        }
-    }
-
-    nonisolated static func googleDriveSyncDecision(
-        remoteBackup: GoogleDriveBackupEnvelope?,
-        localBackup: GoogleDriveBackupEnvelope,
-        lastSuccessfulBackupAt: Date?,
-        forceUploadIfRemoteMissing: Bool,
-        hasMeaningfulLocalContent: @autoclosure () -> Bool,
-        lastSyncedStateFingerprint: String? = nil
-    ) -> SyncDecision {
-        guard let remoteBackup else {
-            return forceUploadIfRemoteMissing || lastSyncedStateFingerprint != nil || hasMeaningfulLocalContent() ? .upload : .noop
-        }
-
-        let remoteFingerprint = googleDriveStateFingerprint(remoteBackup)
-        let localFingerprint = googleDriveStateFingerprint(localBackup)
-
-        if let remoteFingerprint, let localFingerprint {
-            if remoteFingerprint == localFingerprint {
-                return .noop
-            }
-
-            if let lastSyncedStateFingerprint = migratedSyncAnchor(
-                lastSyncedStateFingerprint,
-                local: (localFingerprint, localBackup.budgets, localBackup.settings),
-                remote: (remoteFingerprint, remoteBackup.budgets, remoteBackup.settings)
-            ) {
-                return decisionSinceSync(local: localFingerprint, remote: remoteFingerprint,
-                                         anchor: lastSyncedStateFingerprint)
-            }
-        }
-
-        // A newly connected device has no shared revision. Its clock cannot tell us
-        // which of two independently created budgets the user intended to keep.
-        if lastSuccessfulBackupAt == nil && localBackup.backedUpAt == .distantPast {
-            return hasMeaningfulLocalContent() ? .conflict : .download
-        }
-        if remoteBackup.updatedAt == localBackup.updatedAt {
-            return .conflict
-        }
-
-        let syncAnchor = lastSuccessfulBackupAt ?? localBackup.backedUpAt
-        let localChangedAfterAnchor = localBackup.updatedAt > syncAnchor
-        let remoteChangedAfterAnchor = remoteBackup.updatedAt > syncAnchor
-
-        if localChangedAfterAnchor && remoteChangedAfterAnchor {
-            return .conflict
-        }
-
-        if remoteBackup.updatedAt > localBackup.updatedAt {
-            return .download
-        }
-
-        if localBackup.updatedAt > remoteBackup.updatedAt {
-            return .upload
-        }
-
-        return .noop
-    }
-
-    nonisolated static func googleDriveStateFingerprint(
-        _ envelope: GoogleDriveBackupEnvelope
-    ) -> String? {
-        syncStateFingerprint(budgets: envelope.budgets, settings: envelope.settings)
-    }
-
-    // Importing older files can add a missing budget or normalize settings. Remember the
-    // actual states on each side so that normalization never looks like a second edit.
-    nonisolated static func syncAnchor(local: String, remote: String) -> String {
-        local == remote ? local : local + "|" + remote
-    }
-
-    private nonisolated static func decisionSinceSync(local: String, remote: String, anchor: String) -> SyncDecision {
-        let halves = anchor.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false)
-        let localMatches = halves.first == Substring(local)
-        let remoteMatches = halves.last == Substring(remote)
-        switch (localMatches, remoteMatches) {
-        case (true, true): return .noop
-        case (true, false): return .download
-        case (false, true): return .upload
-        case (false, false): return .conflict
-        }
-    }
-
-    // Older fingerprints included the active tab. Check the three historical encodings
-    // once so an upgrade can still recognize the last shared budget after switching tabs.
-    private nonisolated static func migratedSyncAnchor(
-        _ anchor: String?,
-        local: (hash: String, budgets: [BudgetModel], settings: AppSettings),
-        remote: (hash: String, budgets: [BudgetModel], settings: AppSettings)
-    ) -> String? {
-        guard let anchor, local.hash != remote.hash, anchor != local.hash, anchor != remote.hash,
-              !anchor.contains("|") else { return anchor }
-        for state in [local, remote] {
-            if anchor.hasPrefix("2:") {
-                // Files manually copied into a sync folder could include the device's rate cache.
-                if state.budgets.contains(where: { $0.exchangePanel?.updatedAt != nil || $0.exchangePanel?.quotes.isEmpty == false }),
-                   syncStateFingerprint(budgets: state.budgets, settings: state.settings, includesRuntimeRates: true) == anchor {
-                    return state.hash
-                }
-            } else if BudgetID.allCases.contains(where: {
-                syncStateFingerprint(budgets: state.budgets, settings: state.settings, selectedBudgetID: $0) == anchor
-            }) {
-                return state.hash
-            }
-        }
-        return anchor
-    }
-
-    private nonisolated static func syncStateFingerprint(
-        budgets: [BudgetModel],
-        settings: AppSettings,
-        selectedBudgetID: BudgetID? = nil,
-        includesRuntimeRates: Bool = false
-    ) -> String? {
-        struct CanonicalState: Encodable {
-            let budgets: [BudgetModel]
-            let language: AppLanguage
-            let theme: AppTheme
-            let tabOrder: [BudgetID]
-            let hiddenSystemBlocksByBudget: [String: [String]]
-            let hiddenSectionIDsByBudget: [String: [String]]
-            let selectedBudgetID: BudgetID?
-            // Omit the initial value to preserve sync fingerprints from older backups.
-            let annualWithdrawal: AnnualWithdrawal?
-        }
-
-        let canonicalState = CanonicalState(
-            budgets: includesRuntimeRates || selectedBudgetID != nil ? budgets : syncableBudgets(from: budgets),
-            language: settings.language,
-            theme: settings.theme,
-            tabOrder: settings.tabOrder,
-            hiddenSystemBlocksByBudget: settings.hiddenSystemBlocksByBudget.mapValues {
-                $0.map(\.rawValue).sorted()
-            },
-            hiddenSectionIDsByBudget: settings.hiddenSectionIDsByBudget.mapValues {
-                $0.map(\.uuidString).sorted()
-            },
-            selectedBudgetID: selectedBudgetID,
-            annualWithdrawal: settings.annualWithdrawal == AnnualWithdrawal() ? nil : settings.annualWithdrawal
-        )
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .millisecondsSince1970
-        encoder.outputFormatting = [.sortedKeys]
-        guard let data = try? encoder.encode(canonicalState) else { return nil }
-        let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-        return selectedBudgetID == nil ? "2:" + hash : hash
-    }
-
-    private func saveGoogleDriveConflictSnapshot(
-        _ envelope: GoogleDriveBackupEnvelope,
-        label: String
-    ) async throws -> URL {
-        let result = try await localBackupService.createSnapshotAsync(
-            AppBackupEnvelope(
-                createdAt: Date(),
-                updatedAt: envelope.updatedAt,
-                budgets: envelope.budgets,
-                settings: envelope.settings,
-                selectedBudgetID: envelope.selectedBudgetID
-            ),
-            label: label
-        )
-        applyLocalBackupMetadata(result.metadata, publishesChanges: false)
-        return result.url
-    }
-
-    private func makeGoogleDriveBackupEnvelope() -> GoogleDriveBackupEnvelope {
-        GoogleDriveBackupEnvelope(
-            updatedAt: lastLocalChangeAt,
-            backedUpAt: lastGoogleDriveBackupAt ?? .distantPast,
-            budgets: Self.syncableBudgets(from: budgets),
-            settings: settings,
-            selectedBudgetID: selectedBudgetID
-        )
-    }
-
-    private func rememberGoogleDriveSyncState(
-        _ envelope: GoogleDriveBackupEnvelope, remote: GoogleDriveBackupEnvelope? = nil
-    ) {
-        let localHash = Self.googleDriveStateFingerprint(envelope)
-        if let localHash, let remote, let remoteHash = Self.googleDriveStateFingerprint(remote) {
-            lastGoogleDriveStateFingerprint = Self.syncAnchor(local: localHash, remote: remoteHash)
-        } else {
-            lastGoogleDriveStateFingerprint = localHash
-        }
-        if let lastGoogleDriveStateFingerprint {
-            userDefaults.set(
-                lastGoogleDriveStateFingerprint,
-                forKey: Self.lastGoogleDriveStateFingerprintKey
-            )
-        } else {
-            userDefaults.removeObject(forKey: Self.lastGoogleDriveStateFingerprintKey)
-        }
-    }
-
-    private func preparedBackupForUpload(from envelope: GoogleDriveBackupEnvelope) -> GoogleDriveBackupEnvelope {
-        let effectiveUpdatedAt = envelope.updatedAt.timeIntervalSince1970 > 0
-            ? envelope.updatedAt
-            : Date()
-        let effectiveBackupDate = Date()
-        if effectiveUpdatedAt != lastLocalChangeAt {
-            lastLocalChangeAt = effectiveUpdatedAt
-            persistLastLocalChangeAt()
-        }
-
-        var updatedBackup = envelope
-        updatedBackup.updatedAt = effectiveUpdatedAt
-        updatedBackup.backedUpAt = effectiveBackupDate
-        return updatedBackup
-    }
-
-    @discardableResult
-    private func applyRemoteBackup(
-        _ backup: GoogleDriveBackupEnvelope,
-        expectedSessionGeneration: Int? = nil,
-        preserveSelectedBudget: Bool = false
-    ) async -> Bool {
-        pendingGoogleDriveSyncTask?.cancel()
-        pendingGoogleDriveSyncTask = nil
-        let revisionAtStart = contentRevision
-
-        do {
-            try await saveRecoverySnapshot(label: "before-google-drive-restore")
-        } catch {
-            showLocalBackupError(
-                error,
-                titleKey: "createDriveRecoveryFailed"
-            )
-            return false
-        }
-        if let expectedSessionGeneration,
-           !isCurrentGoogleDriveSession(expectedSessionGeneration) {
-            return false
-        }
-        guard contentRevision == revisionAtStart else {
-            showLocalRestoreRaceAlert()
-            return false
-        }
-
-        let restoredBudgets = mergedBudgetsPreservingLocalRuntimeData(from: backup.budgets)
-        let restoredSettings = Self.normalizedSettings(backup.settings, budgets: restoredBudgets)
-        let selection = preserveSelectedBudget ? selectedBudgetID : backup.selectedBudgetID
-        let restoredSelectedBudgetID = restoredBudgets.contains(where: { $0.id == selection })
-            ? selection : restoredBudgets.first?.id ?? .ukraine
-
-        guard persist(restoredBudgets) else { return false }
-        budgets = restoredBudgets
-        settings = restoredSettings
-        selectedBudgetID = restoredSelectedBudgetID
-        contentRevision &+= 1
-        lastLocalChangeAt = backup.updatedAt
-        lastGoogleDriveBackupAt = backup.backedUpAt
-
-        persistSettings()
-        persistSelectedBudget(selectedBudgetID)
-        persistLastLocalChangeAt()
-        rememberGoogleDriveSyncState(makeGoogleDriveBackupEnvelope(), remote: backup)
-        googleDriveBackupService.rememberSuccessfulSync(at: backup.backedUpAt)
-        scheduleAutomaticLocalBackup(immediate: true)
-        return true
-    }
-
-    private func isCurrentGoogleDriveSession(_ generation: Int) -> Bool {
-        generation == googleDriveSessionGeneration && googleDriveAccount != nil
-    }
-
-    private func mergedBudgetsPreservingLocalRuntimeData(from remoteBudgets: [BudgetModel]) -> [BudgetModel] {
-        let remoteHydratedBudgets = Self.hydratedBudgets(from: remoteBudgets)
-        let localBudgetsByID = budgets.reduce(into: [BudgetID: BudgetModel]()) { result, budget in
-            result[budget.id] = budget
-        }
-
-        let mergedBudgets = remoteHydratedBudgets.map { remoteBudget in
-            guard let localBudget = localBudgetsByID[remoteBudget.id] else {
-                return remoteBudget
-            }
-
-            var mergedBudget = remoteBudget
-            if let localPanel = localBudget.exchangePanel {
-                var remotePanel = remoteBudget.exchangePanel ?? localPanel
-                remotePanel.quotes = localPanel.quotes
-                remotePanel.updatedAt = localPanel.updatedAt
-                mergedBudget.exchangePanel = remotePanel
-            }
-
-            return mergedBudget
-        }
-
-        return Self.normalizedBudgets(mergedBudgets)
+        return restored
     }
 
     private func makeLocalBackupEnvelope() -> AppBackupEnvelope {
@@ -1899,11 +1187,40 @@ final class BudgetStore: ObservableObject {
         )
     }
 
+    func flushPendingBackup() async {
+        guard hasPendingBackup, !needsStorageRecovery else { return }
+        if let pending = cleanupID, !userDefaults.bool(forKey: Self.localPendingKey) {
+            do {
+                try await localBackupService.retryHistoryCleanupAsync(preserving: pending)
+                finishHistoryCleanup(pending)
+                refreshLocalBackupMetadata()
+            } catch {
+                guard pending == cleanupID else { return }
+                showLocalBackupError(error, titleKey: "backupCleanupFailed")
+            }
+            return
+        }
+        scheduleAutomaticLocalBackup(immediate: true, refreshesMetadataOnCompletion: true)
+        await pendingLocalBackupTask?.value
+    }
+
+    private func finishHistoryCleanup(_ pending: String?) {
+        if let pending, pending == cleanupID { userDefaults.removeObject(forKey: Self.cleanupKey) }
+    }
+
+    private func reportHistoryCleanupFailure(_ failure: LocalBackupService.HistoryCleanupError) {
+        // An empty ID means the latest file was saved without adding an archive.
+        userDefaults.set(failure.protectedSnapshotID ?? "", forKey: Self.cleanupKey)
+        refreshLocalBackupMetadata()
+        showLocalBackupError(failure, titleKey: "backupCleanupFailed")
+    }
+
     private func scheduleAutomaticLocalBackup(
         immediate: Bool = false,
         refreshesMetadataOnCompletion: Bool = false
     ) {
         guard !needsStorageRecovery else { return }
+        userDefaults.set(true, forKey: Self.localPendingKey)
         pendingLocalBackupTask?.cancel()
         localBackupGeneration += 1
         let generation = localBackupGeneration
@@ -1916,16 +1233,19 @@ final class BudgetStore: ObservableObject {
                     return
                 }
             }
-            guard !Task.isCancelled, let self, generation == self.localBackupGeneration else { return }
+            guard !Task.isCancelled, let self, !self.needsStorageRecovery,
+                  generation == self.localBackupGeneration else { return }
             let envelope = self.makeLocalBackupEnvelope()
+            let pending = self.cleanupID
             do {
-                _ = try await self.localBackupService.saveAutomaticBackupAsync(envelope)
-                guard !Task.isCancelled, generation == self.localBackupGeneration else { return }
+                _ = try await self.localBackupService.saveAutomaticBackupAsync(envelope, preservingHistoryID: pending)
+                guard !Task.isCancelled, !self.needsStorageRecovery,
+                      generation == self.localBackupGeneration else { return }
 
-                if self.isBackupMetadataVisible {
-                    let metadata = try await self.localBackupService.metadataAsync()
-                    guard !Task.isCancelled, generation == self.localBackupGeneration else { return }
-                    self.applyLocalBackupMetadata(metadata)
+                self.userDefaults.removeObject(forKey: Self.localPendingKey)
+                self.finishHistoryCleanup(pending)
+                if self.isBackupMetadataVisible || pending != nil {
+                    self.refreshLocalBackupMetadata()
                 } else if refreshesMetadataOnCompletion {
                     // The dashboard never lists history. Reading capture dates on a cold
                     // start would scan up to 30 full JSON files on the backup queue.
@@ -1935,8 +1255,13 @@ final class BudgetStore: ObservableObject {
                 }
                 self.pendingLocalBackupTask = nil
             } catch {
-                guard generation == self.localBackupGeneration else { return }
+                guard !self.needsStorageRecovery, generation == self.localBackupGeneration else { return }
                 self.pendingLocalBackupTask = nil
+                if let failure = error as? LocalBackupService.HistoryCleanupError {
+                    self.userDefaults.removeObject(forKey: Self.localPendingKey)
+                    self.reportHistoryCleanupFailure(failure)
+                    return
+                }
                 self.showLocalBackupError(
                     error,
                     titleKey: "automaticBackupFailed"
@@ -1951,21 +1276,32 @@ final class BudgetStore: ObservableObject {
         guard !needsStorageRecovery || needsSettingsRecovery else { return }
         let result = try await localBackupService.createSnapshotAsync(
             makeLocalBackupEnvelope(),
-            label: label
+            label: label, includeDetails: historyExpanded
         )
         applyLocalBackupMetadata(result.metadata, publishesChanges: false)
     }
 
     func refreshLocalBackupMetadata() {
-        Task { [weak self] in
-            guard let self = self else { return }
-            guard let metadata = try? await self.localBackupService.metadataAsync() else { return }
-            self.applyLocalBackupMetadata(metadata)
+        metadataGeneration += 1
+        let generation = metadataGeneration
+        historyStatus = .loading
+        Task {
+            do {
+                let metadata = try await localBackupService.metadataAsync(includeDetails: historyExpanded)
+                guard generation == metadataGeneration else { return }
+                applyLocalBackupMetadata(metadata)
+            } catch {
+                guard generation == metadataGeneration else { return }
+                lastLocalBackupAt = nil
+                localBackupSnapshots = []
+                historyStatus = .unavailable
+            }
         }
     }
 
-    func setBackupMetadataVisible(_ visible: Bool) {
+    func setBackupMetadataVisible(_ visible: Bool, includeDetails: Bool = true) {
         isBackupMetadataVisible = visible
+        historyExpanded = visible && includeDetails
         if visible { refreshLocalBackupMetadata() }
     }
 
@@ -1973,6 +1309,12 @@ final class BudgetStore: ObservableObject {
         _ metadata: LocalBackupMetadata,
         publishesChanges: Bool = true
     ) {
+        let empty = metadata.latestBackupDate == nil && metadata.snapshots.isEmpty
+        if metadata.historyUnavailable || metadata.hasUnreadableFiles {
+            historyStatus = empty ? .unavailable : .partial
+        } else {
+            historyStatus = empty ? .empty : .ready
+        }
         guard lastLocalBackupAt != metadata.latestBackupDate
             || localBackupSnapshots != metadata.snapshots else {
             return
@@ -1984,44 +1326,91 @@ final class BudgetStore: ObservableObject {
         localBackupSnapshots = metadata.snapshots
     }
 
-    @discardableResult
-    private func applyLocalBackup(_ backup: AppBackupEnvelope, scheduleSync: Bool = true) -> Bool {
-        guard backup.schemaVersion == AppBackupEnvelope.currentSchemaVersion,
-              LocalBackupService.hasValidContents(backup) else {
-            showLocalBackupError(LocalBackupService.BackupError.invalidContents,
-                                 titleKey: "restoreDataFailed")
-            return false
+    private enum RestoreSource {
+        case local, file
+
+        var label: String {
+            switch self {
+            case .local: return "before-local-restore"
+            case .file: return "before-file-import"
+            }
         }
-        let restoredBudgets = Self.normalizedBudgets(
-            Self.hydratedBudgets(from: backup.budgets)
-        )
-        let restoredSettings = Self.normalizedSettings(backup.settings, budgets: restoredBudgets)
-        let restoredSelectedBudgetID = restoredBudgets.contains(where: { $0.id == backup.selectedBudgetID })
-            ? backup.selectedBudgetID
-            : restoredBudgets.first?.id ?? .ukraine
+    }
 
-        guard persist(restoredBudgets, recovering: true) else { return false }
+    private func restore(_ backup: AppBackupEnvelope, source: RestoreSource, revision: UInt64) async throws {
+        guard revision == contentRevision, !isSaving else { throw BudgetPersistence.StorageError.localChanged }
+        guard backup.schemaVersion == AppBackupEnvelope.currentSchemaVersion,
+              LocalBackupService.hasValidContents(backup) else { throw LocalBackupService.BackupError.invalidContents }
+        let expected = primaryIdentity
+        let previous = needsStorageRecovery && !needsSettingsRecovery ? nil : budgets
+        let completedID = userDefaults.string(forKey: Self.completedRestoreKey)
+        let available = try await persistence.perform { storage in
+            let current = storage.identity()
+            guard current != .unavailable else { throw BudgetPersistence.StorageError.storageUnavailable }
+            guard current.matches(expected), try storage.pendingRestore(completedID: completedID) == nil else { return false }
+            switch storage.loadBudgets() {
+            case .loaded(let saved): return saved == previous
+            case .missing: return previous == nil && expected == .missing
+            case .failed(let failure): return previous == nil && failure.backupURL != nil
+            }
+        }
+        guard available else {
+            if !needsStorageRecovery { needsStorageRecovery = true }
+            if await reloadPrimaryIfAvailable() {
+                alertState = AppAlertState(title: ui.text("dataRecoveryRequiredTitle"), message: ui.text("primaryChanged"))
+            }
+            throw BudgetPersistence.StorageError.localChanged
+        }
+        guard revision == contentRevision, !isSaving else { throw BudgetPersistence.StorageError.localChanged }
+        var prepared = backup
+        if case .file = source, !backup.omittedBudgetIDs.isEmpty {
+            // Only a readable ledger can supply omitted tabs. The company tab
+            // also owns the withdrawal total stored in preferences.
+            guard previous != nil, !needsSettingsRecovery || !backup.omittedBudgetIDs.contains(.business) else {
+                throw LocalBackupService.BackupError.invalidContents
+            }
+            prepared = preservingOmittedBudgets(in: backup)
+        }
+        prepared.budgets = restoredBudgets(from: prepared.budgets)
+        prepared.settings = Self.normalizedSettings(prepared.settings, budgets: prepared.budgets)
+        guard LocalBackupService.hasValidContents(prepared) else { throw LocalBackupService.BackupError.invalidContents }
+        try await saveRecoverySnapshot(label: source.label)
+        guard revision == contentRevision, !isSaving else { throw BudgetPersistence.StorageError.localChanged }
+        isSaving = true
+        defer { finishSaving() }
+        let replacement = prepared.budgets
+        let state = BudgetPersistence.Restore(settings: prepared.settings, selection: prepared.selectedBudgetID,
+                                              updatedAt: Date())
         preserveUnreadableSettings()
+        primaryIdentity = try await persistence.perform { storage in
+            try storage.saveBudgets(replacement, expected: expected, restore: state)
+        }
+        do {
+            try Self.replay(state, into: userDefaults)
+            try await persistence.perform { try $0.finishRestore() }
+        } catch {
+            needsStorageRecovery = true
+            needsSettingsRecovery = false
+            primaryIdentity = .unavailable
+            throw error
+        }
+        rateGeneration += 1
+        refreshingBudgets = []
+        pendingFeeds = []
+        feedProgress = [:]
         contentRevision &+= 1
-        budgets = restoredBudgets
-        settings = restoredSettings
-        selectedBudgetID = restoredSelectedBudgetID
-        lastLocalChangeAt = Date()
-
+        budgets = replacement
+        settings = state.settings
+        selectedBudgetID = state.selection
+        lastLocalChangeAt = state.updatedAt
         needsStorageRecovery = false
         needsSettingsRecovery = false
-        persistSettings()
-        persistSelectedBudget(selectedBudgetID)
-        persistLastLocalChangeAt()
-        userDefaults.set(Self.currentStorageVersion, forKey: Self.storageVersionKey)
         scheduleAutomaticLocalBackup(immediate: true)
-        if scheduleSync {
-            scheduleFolderSync()
-        }
-        return true
+        if !isOffline || exchangeRateService.isInjected { Task { await refreshStaleRates() } }
     }
 
     private func showLocalRestoreRaceAlert() {
+        guard alertState?.message != ui.text("primaryChanged") else { return }
         alertState = AppAlertState(
             title: ui.text("localRestoreChangedTitle"),
             message: ui.text("localRestoreChangedMessage")
@@ -2062,7 +1451,7 @@ final class BudgetStore: ObservableObject {
         return max(dayDelta, 0)
     }
 
-    private static func normalizedBudgets(_ budgets: [BudgetModel]) -> [BudgetModel] {
+    nonisolated private static func normalizedBudgets(_ budgets: [BudgetModel]) -> [BudgetModel] {
         let defaultPanels = Dictionary(uniqueKeysWithValues: SeedData.defaultBudgets.map { ($0.id, $0.exchangePanel) })
         return budgets.map { budget in
             var updatedBudget = budget
@@ -2071,6 +1460,7 @@ final class BudgetStore: ObservableObject {
             }
 
             if var exchangePanel = updatedBudget.exchangePanel {
+                exchangePanel.discardFutureQuotes()
                 exchangePanel.provider = preferredExchangeProvider(for: updatedBudget.id)
                 updatedBudget.exchangePanel = exchangePanel
             } else {
@@ -2081,7 +1471,7 @@ final class BudgetStore: ObservableObject {
         }
     }
 
-    private static func normalizeCurrencies(in section: inout BudgetSection, for budgetID: BudgetID) {
+    nonisolated private static func normalizeCurrencies(in section: inout BudgetSection, for budgetID: BudgetID) {
         let supported = supportedCurrencies(for: budgetID, kind: section.kind)
         guard section.allowedCurrencies != supported else { return }
         // Keep historical currencies available for as long as this category still uses them.
@@ -2090,7 +1480,7 @@ final class BudgetStore: ObservableObject {
         }
     }
 
-    private static func hydratedBudgets(from storedBudgets: [BudgetModel]?) -> [BudgetModel] {
+    nonisolated private static func hydratedBudgets(from storedBudgets: [BudgetModel]?) -> [BudgetModel] {
         let storedByID = (storedBudgets ?? []).reduce(into: [BudgetID: BudgetModel]()) { result, budget in
             if result[budget.id] == nil {
                 result[budget.id] = budget
@@ -2107,27 +1497,12 @@ final class BudgetStore: ObservableObject {
         }
     }
 
-    nonisolated private static func syncableBudgets(from budgets: [BudgetModel]) -> [BudgetModel] {
-        guard budgets.contains(where: { $0.exchangePanel?.updatedAt != nil || $0.exchangePanel?.quotes.isEmpty == false })
-        else { return budgets }
-        return budgets.map { budget in
-            var syncableBudget = budget
-            if var panel = syncableBudget.exchangePanel {
-                panel.quotes = []
-                panel.updatedAt = nil
-                syncableBudget.exchangePanel = panel
-            }
-            return syncableBudget
-        }
-    }
-
-    private static func loadSettings(from userDefaults: UserDefaults, backups: LocalBackupService,
-                                     primaryExists: Bool) -> AppSettings? {
+    private static func loadSettings(from userDefaults: UserDefaults, hasBackups: Bool?) -> AppSettings? {
         guard let stored = userDefaults.object(forKey: Self.settingsKey) else {
             // Version 4 installs always persist settings. A temporarily inaccessible
             // backup may still be the only copy of the manual withdrawal total.
             let expectsSettings = userDefaults.integer(forKey: storageVersionKey) >= 4
-            if primaryExists, expectsSettings || (try? backups.hasStoredBackups()) == true { return nil }
+            if expectsSettings || hasBackups == true { return nil }
             return AppSettings()
         }
         guard let data = stored as? Data, let decoded = try? JSONDecoder().decode(AppSettings.self, from: data),
@@ -2137,12 +1512,13 @@ final class BudgetStore: ObservableObject {
 
     private static func initialLocalChangeDate(
         from userDefaults: UserDefaults,
-        persistence: BudgetPersistence,
+        identity: BudgetPersistence.Identity,
         budgets: [BudgetModel],
         settings: AppSettings
     ) -> Date {
         if let timestamp = userDefaults.object(forKey: Self.lastLocalChangeKey) as? TimeInterval {
-            let date = Date(timeIntervalSince1970: timestamp)
+            let seconds = userDefaults.object(forKey: Self.lastLocalChangeSecondsKey) as? TimeInterval
+            let date = BackupTimestamp.date(unixSeconds: timestamp, referenceSeconds: seconds)
             if date == .distantPast || BudgetCalendarDay.isValid(date, utcOffset: nil) { return date }
         }
 
@@ -2150,7 +1526,8 @@ final class BudgetStore: ObservableObject {
             return .distantPast
         }
 
-        return persistence.storageModificationDate() ?? Date()
+        if case .file(let stamp, _) = identity { return stamp.modified }
+        return Date()
     }
 
     nonisolated static func normalizedSettings(_ settings: AppSettings, budgets: [BudgetModel]) -> AppSettings {
@@ -2287,7 +1664,7 @@ final class BudgetStore: ObservableObject {
             .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
     }
 
-    private static func supportedCurrencies(for budgetID: BudgetID, kind: SectionKind) -> [CurrencyCode] {
+    nonisolated private static func supportedCurrencies(for budgetID: BudgetID, kind: SectionKind) -> [CurrencyCode] {
         switch (budgetID, kind) {
         case (.ukraine, .income), (.poland, .income):
             return [.usd, .eur, .pln, .uah]
@@ -2300,7 +1677,7 @@ final class BudgetStore: ObservableObject {
         }
     }
 
-    private static func preferredExchangeProvider(for budgetID: BudgetID) -> ExchangeProvider {
+    nonisolated private static func preferredExchangeProvider(for budgetID: BudgetID) -> ExchangeProvider {
         switch budgetID {
         case .ukraine:
             return .nbu

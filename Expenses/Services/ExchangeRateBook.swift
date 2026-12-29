@@ -12,6 +12,7 @@ struct ExchangeRateBook {
     }
 
     private struct Rate {
+        var oldest: Date = .distantFuture
         var numerator: Decimal = 1
         var denominator: Decimal = 1
 
@@ -19,7 +20,7 @@ struct ExchangeRateBook {
             guard let top = Self.multiply(numerator, next.numerator),
                   let bottom = Self.multiply(denominator, next.denominator),
                   top > 0, bottom > 0 else { return nil }
-            return Rate(numerator: top, denominator: bottom)
+            return Rate(oldest: min(oldest, next.oldest), numerator: top, denominator: bottom)
         }
 
         func convert(_ amount: Decimal) -> Decimal? {
@@ -51,7 +52,7 @@ struct ExchangeRateBook {
     private let rates: [Pair: Rate]
     private let directQuotes: [Pair: ExchangeQuote]
 
-    init(budgets: [BudgetModel]) {
+    init(budgets: [BudgetModel], now: Date = Date()) {
         var direct: [Pair: Rate] = [:]
         var quotes: [Pair: ExchangeQuote] = [:]
         for panel in budgets.compactMap(\.exchangePanel) {
@@ -62,11 +63,15 @@ struct ExchangeRateBook {
                 let pair = Pair(source: quote.sourceCurrency, target: quote.targetCurrency)
                 let inverse = Pair(source: quote.targetCurrency, target: quote.sourceCurrency)
                 quote.fetchedAt = quote.fetchedAt ?? legacyDate
-                guard (quote.fetchedAt ?? .distantPast) >= (quotes[pair]?.fetchedAt ?? .distantPast) else {
-                    continue
+                let date = quote.fetchedAt ?? .distantPast
+                guard date <= now else { continue }
+                if let previous = quotes[pair] {
+                    let prior = previous.fetchedAt ?? .distantPast
+                    guard date > prior || (date == prior && (quote.id, quote.value) < (previous.id, previous.value))
+                    else { continue }
                 }
-                direct[pair] = Rate(numerator: value)
-                direct[inverse] = Rate(denominator: value)
+                direct[pair] = Rate(oldest: date, numerator: value)
+                direct[inverse] = Rate(oldest: date, denominator: value)
                 quotes[pair] = quote
                 quotes[inverse] = quote
             }
@@ -97,6 +102,11 @@ struct ExchangeRateBook {
             }
         }
         rates = resolved
+    }
+
+    func oldestRateDate(from: CurrencyCode, to: CurrencyCode) -> Date? {
+        guard let date = rates[Pair(source: from, target: to)]?.oldest, date != .distantPast else { return nil }
+        return date
     }
 
     func decimalConversion(for amount: Double, from: CurrencyCode, to target: CurrencyCode) -> Decimal? {
