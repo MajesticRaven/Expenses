@@ -1,8 +1,9 @@
 import Foundation
+import os
 
 enum DisplayFormatter {
-    private static let currencyFormatters = NSCache<NSString, NumberFormatter>()
-    private static let decimalFormatters = NSCache<NSString, NumberFormatter>()
+    private static let currencyFormatters = OSAllocatedUnfairLock(initialState: [String: NumberFormatter]())
+    private static let decimalFormatters = OSAllocatedUnfairLock(initialState: [String: NumberFormatter]())
 
     static func amount(_ value: Double, language: AppLanguage) -> String {
         amount(value, maximumFractionDigits: 2, language: language)
@@ -14,9 +15,9 @@ enum DisplayFormatter {
         maximumFractionDigits: Int = 2,
         language: AppLanguage
     ) -> String {
-        let key = "\(language.rawValue):\(currency.rawValue):\(maximumFractionDigits)" as NSString
+        let key = "\(language.rawValue):\(currency.rawValue):\(maximumFractionDigits)"
         let formatter: NumberFormatter
-        if let cached = currencyFormatters.object(forKey: key) {
+        if let cached = currencyFormatters.withLock({ $0[key] }) {
             formatter = cached
         } else {
             formatter = NumberFormatter()
@@ -28,7 +29,7 @@ enum DisplayFormatter {
             formatter.maximumFractionDigits = maximumFractionDigits
             formatter.roundingMode = .halfUp
             formatter.usesGroupingSeparator = true
-            currencyFormatters.setObject(formatter, forKey: key)
+            currencyFormatters.withLock { $0[key] = formatter }
         }
         return formatter.string(from: NSNumber(value: value)) ?? "\(value) \(currency.symbol)"
     }
@@ -54,8 +55,8 @@ enum DisplayFormatter {
         maximumFractionDigits: Int,
         language: AppLanguage
     ) -> NumberFormatter {
-        let key = "\(language.rawValue):\(minimumFractionDigits):\(maximumFractionDigits)" as NSString
-        if let cached = decimalFormatters.object(forKey: key) { return cached }
+        let key = "\(language.rawValue):\(minimumFractionDigits):\(maximumFractionDigits)"
+        if let cached = decimalFormatters.withLock({ $0[key] }) { return cached }
         let formatter = NumberFormatter()
         formatter.locale = language.locale
         formatter.numberStyle = .decimal
@@ -63,7 +64,7 @@ enum DisplayFormatter {
         formatter.maximumFractionDigits = maximumFractionDigits
         formatter.roundingMode = .halfUp
         formatter.usesGroupingSeparator = true
-        decimalFormatters.setObject(formatter, forKey: key)
+        decimalFormatters.withLock { $0[key] = formatter }
         return formatter
     }
 
@@ -73,7 +74,7 @@ enum DisplayFormatter {
     }
 
     static func timestamp(_ date: Date, language: AppLanguage) -> String {
-        date.formatted(Date.FormatStyle(date: .numeric, time: .shortened, locale: language.locale))
+        date.formatted(Date.FormatStyle(date: .numeric, time: .standard, locale: language.locale))
     }
 
     static func editingAmount(_ value: Double, language: AppLanguage) -> String {
@@ -81,12 +82,12 @@ enum DisplayFormatter {
             .precision(.fractionLength(0...2)).rounded(rule: .toNearestOrAwayFromZero))
     }
 
-    private static let ungroupedAmount = #/[+-]?(?:[0-9]+(?:[.,][0-9]*)?|[.,][0-9]+)/#
-    private static let spaceGroupedAmount = #/[+-]?[0-9]{1,3}(?:[ \u{00A0}\u{202F}][0-9]{3})+(?:[.,][0-9]*)?/#
-    private static let commaGroupedAmount = #/[+-]?[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]*)?/#
+    private static var ungroupedAmount: Regex<Substring> { #/[+-]?(?:[0-9]+(?:[.,][0-9]*)?|[.,][0-9]+)/# }
+    private static var spaceGroupedAmount: Regex<Substring> { #/[+-]?[0-9]{1,3}(?:[ \u{00A0}\u{202F}][0-9]{3})+(?:[.,][0-9]*)?/# }
+    private static var commaGroupedAmount: Regex<Substring> { #/[+-]?[0-9]{1,3}(?:,[0-9]{3})+(?:\.[0-9]*)?/# }
 
-    private static let singleGroupedComma = #/[+-]?[0-9]{1,3},[0-9]{3}/#
-    private static let zeroFraction = #/[+-]?0{1,3},[0-9]{3}/#
+    private static var singleGroupedComma: Regex<Substring> { #/[+-]?[0-9]{1,3},[0-9]{3}/# }
+    private static var zeroFraction: Regex<Substring> { #/[+-]?0{1,3},[0-9]{3}/# }
 
     static func hasAmbiguousEditingComma(_ text: String, language: AppLanguage) -> Bool {
         let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -115,7 +116,10 @@ enum DisplayFormatter {
         } else {
             return nil
         }
-        guard let value = Double(normalized), value.isFinite else { return nil }
+        guard let value = Double(normalized), value.isFinite,
+              abs(value) <= BudgetContentLimits.maximumInputAmount,
+              let original = Decimal(string: normalized, locale: Locale(identifier: "en_US_POSIX")),
+              SalaryTaxDetails.decimal(value) == original else { return nil }
         return value
     }
 }

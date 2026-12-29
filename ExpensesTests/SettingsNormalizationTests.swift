@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import Expenses
 
@@ -191,5 +192,98 @@ final class SettingsNormalizationTests: XCTestCase {
         XCTAssertEqual(normalized.annualWithdrawal, AnnualWithdrawal())
         XCTAssertEqual(normalized.hiddenSystemBlocksByBudget, [validBudgetID: [.exchangeRates]])
         XCTAssertEqual(normalized.hiddenSectionIDsByBudget, [validBudgetID: [validSectionID]])
+    }
+}
+
+final class DashboardRegressionTests: XCTestCase {
+    @MainActor
+    func testSignedBalanceAndWithdrawalRenderAllDigitsAtLargestType() throws {
+        func render(_ view: some View, width: CGFloat, language: AppLanguage) throws -> UIImage {
+            // Catalyst caps preferred font scaling. Force a 60 pt stress size there too.
+            let renderer = ImageRenderer(content: view
+                .font(.system(size: 60, weight: .bold, design: .rounded))
+                .frame(width: width)
+                .environment(\.locale, language.locale)
+                .environment(\.dynamicTypeSize, .accessibility5))
+            return try XCTUnwrap(renderer.uiImage)
+        }
+        for language in AppLanguage.allCases {
+            for screenWidth: CGFloat in [320, 375] {
+                let width = screenWidth - 64
+                let control = "9 876 543 210 123.45 PLN"
+                let plain = Text(control).fixedSize(horizontal: false, vertical: true).monospacedDigit()
+                let ordinary = try render(plain, width: width, language: language)
+                let adaptive = try render(AdaptiveAmount(control), width: width, language: language)
+                XCTAssertEqual(try XCTUnwrap(ordinary.pngData()), try XCTUnwrap(adaptive.pngData()))
+                for amount in [-9_876_543_210_123.45, 9_876_543_210_123.45] {
+                    let formatted = DisplayFormatter.amountWithCurrency(amount, currency: .pln, language: language)
+                    XCTAssertEqual(formatted.filter(\.isNumber), "987654321012345")
+                    let wrapped = formatted.replacingOccurrences(of: "\u{00a0}", with: " ")
+                        .replacingOccurrences(of: "\u{202f}", with: " ")
+                        .replacingOccurrences(of: ",", with: ",\u{200b}")
+                    let reference = Text(wrapped).fixedSize(horizontal: false, vertical: true).monospacedDigit()
+                    let expected = try render(reference, width: width, language: language)
+                    let actual = try render(AdaptiveAmount(formatted), width: width, language: language)
+                    XCTAssertGreaterThan(expected.size.height, 100)
+                    XCTAssertEqual(try XCTUnwrap(actual.pngData()), try XCTUnwrap(expected.pngData()),
+                                   "Full multiline amount for \(formatted) at \(screenWidth) pt")
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func testHiddenSectionsRemainInBalancesAndSearch() async throws {
+        let domain = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(domain)
+        defer {
+            defaults.removePersistentDomain(forName: domain)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let store = await BudgetStore.open(
+            persistence: BudgetPersistence(storageURL: root.appendingPathComponent("ledger")),
+            localBackupService: LocalBackupService(directoryURL: root.appendingPathComponent("Backups")),
+            userDefaults: defaults)
+        let id = store.budget(for: .poland).sections[1].id
+        XCTAssertTrue(store.upsertEntry(budgetID: .poland, sectionID: id, entryID: nil, name: "Utilities",
+                                        amount: 33, currency: .pln))
+        store.setSection(id, hidden: true, in: .poland)
+        XCTAssertTrue(store.isSectionHidden(id, in: .poland))
+        XCTAssertEqual(store.metrics(for: .poland).remainder, -33)
+        let request = BudgetSearchRequest(query: "Utilities", language: .english,
+                                          budget: store.budget(for: .poland), company: nil)
+        let matches = await request.matches()
+        XCTAssertEqual(matches.map(\.section.id), [id])
+        store.setSection(id, hidden: false, in: .poland)
+        XCTAssertFalse(store.isSectionHidden(id, in: .poland))
+        XCTAssertEqual(store.metrics(for: .poland).remainder, -33)
+    }
+
+    func testSearchBurstCancelsPreviousAndOnlyInvalidatesSearchableData() async throws {
+        var poland = SeedData.defaultBudgets[1]
+        var company = SeedData.defaultBudgets[2]
+        let payment = BudgetEntry(name: "May pay", amount: 90, currency: .pln,
+                                  grossAmount: 100, taxPercent: 10, taxAmount: 10)
+        company.sections[1].items = [payment]
+        func request(_ query: String, _ language: AppLanguage = .english) -> BudgetSearchRequest {
+            BudgetSearchRequest(query: query, language: language, budget: poland, company: company)
+        }
+        let original = request("May")
+        poland.exchangePanel?.updatedAt = Date()
+        company.sections[1].items.append(BudgetEntry(name: "May bill", amount: 14, currency: .pln))
+        XCTAssertEqual(original, request("May"))
+        XCTAssertNotEqual(original, request("May", .russian))
+        company.sections[1].items[0].name = "June pay"
+        XCTAssertNotEqual(original, request("May"))
+        let old = Task { await original.debouncedMatches() }
+        old.cancel()
+        let cancelled = await old.value
+        XCTAssertTrue(cancelled.isEmpty)
+        let missed = await request("May").matches()
+        XCTAssertTrue(missed.isEmpty)
+        let latest = await request("June").debouncedMatches()
+        XCTAssertEqual(latest.map(\.id), [payment.id])
+        XCTAssertEqual(latest.first?.budgetID, .business)
     }
 }

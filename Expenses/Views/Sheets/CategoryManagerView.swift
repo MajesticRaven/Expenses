@@ -20,6 +20,12 @@ struct CategoryManagerView: View {
             Form {
                 Section {
                     TextField(ui.categoryNamePlaceholder, text: $newSectionTitle)
+                    let count = newSectionTitle.trimmingCharacters(in: .whitespacesAndNewlines).count
+                    Text("\(count) / \(BudgetContentLimits.maximumSectionTitleLength)").font(.caption)
+                        .foregroundStyle(count > BudgetContentLimits.maximumSectionTitleLength ? Color.danger : .secondary)
+                    if count > BudgetContentLimits.maximumSectionTitleLength {
+                        Text(ui.text("categoryNameTooLongMessage", String(BudgetContentLimits.maximumSectionTitleLength)))
+                    }
                     Picker(ui.categoryType, selection: $newSectionKind) {
                         ForEach(SectionKind.allCases) { kind in
                             Text(ui.sectionKindLabel(kind)).tag(kind)
@@ -77,17 +83,24 @@ struct CategoryManagerView: View {
             ), titleVisibility: .visible, presenting: pendingSectionDeletion) { section in
                 Button(ui.delete, role: .destructive) {
                     pendingSectionDeletion = nil
-                    guard store.budget(for: budgetID).sections.first(where: { $0.id == section.id }) == section else {
-                        store.alertState = ui.changedDataAlert
-                        return
+                    Task {
+                        await store.edit {
+                            guard store.budget(for: budgetID).sections.contains(section) else {
+                                store.alertState = ui.changedDataAlert
+                                return false
+                            }
+                            return store.deleteSection(section.id, from: budgetID)
+                        }
                     }
-                    store.deleteSection(section.id, from: budgetID)
                 }
                 Button(ui.cancel, role: .cancel) { pendingSectionDeletion = nil }
             } message: { section in
                 Text(ui.deleteCategoryConfirmationMessage(
-                    title: ui.displayTitle(for: section, in: budgetID), entryCount: section.items.count))
+                    title: ui.displayTitle(for: section, in: budgetID), entryCount: section.items.count)
+                    + ui.linkedDeletion(section.items, in: budgetID))
             }
+            .disabled(store.isSaving)
+            .interactiveDismissDisabled(store.isSaving)
             .storeAlert(using: store)
         }
         .tint(Color.accentPurple)
@@ -95,10 +108,13 @@ struct CategoryManagerView: View {
     }
 
     private func addCategory() {
-        guard canAddCategory,
-              store.addSection(title: newSectionTitle, kind: newSectionKind, to: budgetID) else { return }
-        newSectionTitle = ""
-        didAddCategory.toggle()
-        UIApplication.dismissKeyboard()
+        guard canAddCategory else { return }
+        Task {
+            if await store.edit({ store.addSection(title: newSectionTitle, kind: newSectionKind, to: budgetID) }) {
+                newSectionTitle = ""
+                didAddCategory.toggle()
+                UIApplication.dismissKeyboard()
+            }
+        }
     }
 }

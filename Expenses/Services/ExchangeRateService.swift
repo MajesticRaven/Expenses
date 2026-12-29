@@ -24,13 +24,14 @@ actor ExchangeRateService {
                           $0.sourceCurrency == old.sourceCurrency && $0.targetCurrency == old.targetCurrency
                       }) else { continue }
                 old.fetchedAt = old.fetchedAt ?? legacyDate
-                panel.quotes.append(old)
+                if (old.fetchedAt ?? .distantPast) <= Date() { panel.quotes.append(old) }
             }
             return panel
         }
     }
 
     private static let maximumResponseSize = 1_024 * 1_024
+    let isInjected: Bool
     private let bestChangeURL: URL?
     private let loadData: @Sendable (URL) async throws -> Data
     private var cachedNBP: (time: ContinuousClock.Instant, quotes: [ExchangeQuote])?
@@ -39,7 +40,7 @@ actor ExchangeRateService {
     init(session: URLSession = .shared, bundle: Bundle = .main) {
         let configuredURL = (bundle.object(forInfoDictionaryKey: "BestChangeUSDCUAHRateURL") as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        self.init(bestChangeURL: configuredURL.flatMap { $0.isEmpty ? nil : URL(string: $0) }) { url in
+        self.init(bestChangeURL: configuredURL.flatMap { $0.isEmpty ? nil : URL(string: $0) }, isInjected: false) { url in
             let request = URLRequest(url: url, timeoutInterval: 15)
             let (bytes, response) = try await session.bytes(for: request)
             defer { bytes.task.cancel() }
@@ -58,8 +59,9 @@ actor ExchangeRateService {
         }
     }
 
-    init(bestChangeURL: URL?, loadData: @escaping @Sendable (URL) async throws -> Data) {
+    init(bestChangeURL: URL?, isInjected: Bool = true, loadData: @escaping @Sendable (URL) async throws -> Data) {
         self.bestChangeURL = bestChangeURL
+        self.isInjected = isInjected
         self.loadData = loadData
     }
 
@@ -145,8 +147,27 @@ actor ExchangeRateService {
             return rate
         }
         let json = try JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed)
-        guard let rate = firstRate(in: json) else { throw URLError(.cannotParseResponse) }
-        return rate
+        // A configured URL identifies this pair. Only a scalar or the documented
+        // data.price object is accepted. Reject other pair/metadata fields.
+        guard let root = json as? [String: Any],
+              Set(root.keys).isSubset(of: ["result", "data", "pair"]),
+              let data = root["data"] as? [String: Any],
+              Set(data.keys).isSubset(of: ["price", "pair"]) else {
+            throw URLError(.cannotParseResponse)
+        }
+        if let result = root["result"] {
+            guard let success = result as? NSNumber, CFGetTypeID(success) == CFBooleanGetTypeID(),
+                  success.boolValue else { throw URLError(.cannotParseResponse) }
+        }
+        for payload in [root, data] where payload["pair"] != nil {
+            guard let pair = payload["pair"] as? String, ["USDC/UAH", "USDCUAH"].contains(pair) else {
+                throw URLError(.cannotParseResponse)
+            }
+        }
+        if let price = data["price"] as? String, let rate = numericRate(price) { return rate }
+        guard let price = data["price"] as? NSNumber, CFGetTypeID(price) != CFBooleanGetTypeID(),
+              ExchangeQuote.isUsableRate(price.doubleValue) else { throw URLError(.cannotParseResponse) }
+        return price.doubleValue
     }
 
     private static func numericRate(_ text: String) -> Double? {
@@ -155,25 +176,24 @@ actor ExchangeRateService {
         return rate
     }
 
-    private static func firstRate(in value: Any) -> Double? {
-        switch value {
-        case let number as NSNumber:
-            guard CFGetTypeID(number) != CFBooleanGetTypeID(), ExchangeQuote.isUsableRate(number.doubleValue) else { return nil }
-            return number.doubleValue
-        case let string as String:
-            return numericRate(string)
-        case let dictionary as [String: Any]:
-            for key in ["rate", "value", "price", "result", "data"] {
-                if let nested = dictionary[key], let rate = firstRate(in: nested) { return rate }
-            }
-        case let array as [Any]:
-            for nested in array {
-                if let rate = firstRate(in: nested) { return rate }
-            }
-        default:
-            break
+    enum Feed: String, CaseIterable, Sendable {
+        case nbu = "NBU", nbp = "NBP", kraken = "USDC/USD", configured = "USDC/UAH"
+    }
+
+    nonisolated func feeds(for provider: ExchangeProvider) -> [Feed] {
+        switch provider {
+        case .nbu: return [.nbu]
+        case .nbp: return [.nbp]
+        case .businessDesk: return [.nbp, bestChangeURL == nil ? .kraken : .configured]
         }
-        return nil
+    }
+
+    func fetch(_ feed: Feed, allowingCachedNBP: Bool) async throws -> [ExchangeQuote] {
+        switch feed {
+        case .nbu: return try await fetchUpdate(for: .nbu).quotes
+        case .nbp: return try await nbpQuotes(allowingCache: allowingCachedNBP)
+        case .kraken, .configured: return [try await usdcQuote()]
+        }
     }
 
     private struct NBUResponse: Decodable {

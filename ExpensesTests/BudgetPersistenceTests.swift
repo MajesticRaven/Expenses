@@ -202,9 +202,25 @@ final class BudgetPersistenceTests: XCTestCase {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         let originalSize = try encoder.encode(budgets).count
-        budgets[0].title += String(repeating: "x", count: BudgetPersistence.maximumStorageSize - originalSize)
+        budgets[0].title += String(repeating: "x", count: BudgetPersistence.maximumStorageSize - originalSize - 1)
+        for size in [BudgetPersistence.maximumStorageSize - 1, BudgetPersistence.maximumStorageSize] {
+            if size == BudgetPersistence.maximumStorageSize { budgets[0].title += "x" }
+            try persistence.saveBudgets(budgets)
+            XCTAssertEqual(try URL(fileURLWithPath: url.path).resourceValues(forKeys: [.fileSizeKey]).fileSize, size)
+            guard case .loaded(let saved) = BudgetPersistence(storageURL: url).loadBudgets() else {
+                return XCTFail("Cannot reload primary at \(size) bytes")
+            }
+            XCTAssertTrue(saved == budgets)
+        }
+        let bytes = try Data(contentsOf: url)
+        var oversized = budgets
+        oversized[0].title += "x"
+        XCTAssertThrowsError(try persistence.saveBudgets(oversized)) { error in
+            guard case LocalBackupService.BackupError.fileTooLarge = error else { return XCTFail("Unexpected error: \(error)") }
+        }
+        XCTAssertEqual(try Data(contentsOf: url), bytes)
         try persistence.saveBudgets(budgets)
-        XCTAssertEqual(try url.resourceValues(forKeys: [.fileSizeKey]).fileSize, BudgetPersistence.maximumStorageSize)
+        XCTAssertEqual(try URL(fileURLWithPath: url.path).resourceValues(forKeys: [.fileSizeKey]).fileSize, BudgetPersistence.maximumStorageSize)
 
         let backups = LocalBackupService(directoryURL: temporaryDirectory.appendingPathComponent("Backups"))
         var settings = AppSettings()

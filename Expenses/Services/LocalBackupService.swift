@@ -1,4 +1,21 @@
+import CryptoKit
 import Foundation
+
+// Adding the Unix epoch offset can round away the last bit of a Date.
+// Keep the legacy number authoritative if another writer edits it.
+enum BackupTimestamp {
+  static func referenceSecondsIfNeeded(_ date: Date) -> TimeInterval? {
+    Date(timeIntervalSince1970: date.timeIntervalSince1970) == date ? nil : date.timeIntervalSinceReferenceDate
+  }
+
+  static func date(unixSeconds: TimeInterval, referenceSeconds: TimeInterval?) -> Date {
+    if let referenceSeconds {
+      let precise = Date(timeIntervalSinceReferenceDate: referenceSeconds)
+      if precise.timeIntervalSince1970 == unixSeconds { return precise }
+    }
+    return Date(timeIntervalSince1970: unixSeconds)
+  }
+}
 
 struct AppBackupEnvelope: Codable, Equatable, Sendable {
   static let currentSchemaVersion = 1
@@ -10,10 +27,18 @@ struct AppBackupEnvelope: Codable, Equatable, Sendable {
   var settings: AppSettings
   var selectedBudgetID: BudgetID
 
-  private enum CodingKeys: String, CodingKey {
+  var entryCount: Int { budgets.flatMap(\.sections).reduce(0) { $0 + $1.items.count } }
+
+  var omittedBudgetIDs: [BudgetID] {
+    BudgetID.allCases.filter { id in !budgets.contains { $0.id == id } }
+  }
+
+  fileprivate enum CodingKeys: String, CodingKey {
     case schemaVersion
     case createdAt
+    case createdAtSeconds
     case updatedAt
+    case updatedAtSeconds
     case budgets
     case settings
     case selectedBudgetID
@@ -38,8 +63,8 @@ struct AppBackupEnvelope: Codable, Equatable, Sendable {
   init(from decoder: Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
     schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
-    createdAt = try Self.decodeDate(from: container, forKey: .createdAt)
-    updatedAt = try Self.decodeDate(from: container, forKey: .updatedAt)
+    createdAt = try Self.decodeDate(from: container, forKey: .createdAt, precision: .createdAtSeconds)
+    updatedAt = try Self.decodeDate(from: container, forKey: .updatedAt, precision: .updatedAtSeconds)
     budgets = try container.decode([BudgetModel].self, forKey: .budgets)
     settings = try container.decode(AppSettings.self, forKey: .settings)
     selectedBudgetID = try container.decode(BudgetID.self, forKey: .selectedBudgetID)
@@ -50,17 +75,21 @@ struct AppBackupEnvelope: Codable, Equatable, Sendable {
     try container.encode(schemaVersion, forKey: .schemaVersion)
     try container.encode(createdAt.timeIntervalSince1970, forKey: .createdAt)
     try container.encode(updatedAt.timeIntervalSince1970, forKey: .updatedAt)
+    try container.encodeIfPresent(BackupTimestamp.referenceSecondsIfNeeded(createdAt), forKey: .createdAtSeconds)
+    try container.encodeIfPresent(BackupTimestamp.referenceSecondsIfNeeded(updatedAt), forKey: .updatedAtSeconds)
     try container.encode(budgets, forKey: .budgets)
     try container.encode(settings, forKey: .settings)
     try container.encode(selectedBudgetID, forKey: .selectedBudgetID)
   }
 
-  private static func decodeDate(
+  fileprivate static func decodeDate(
     from container: KeyedDecodingContainer<CodingKeys>,
-    forKey key: CodingKeys
+    forKey key: CodingKeys,
+    precision: CodingKeys
   ) throws -> Date {
     if let timestamp = try? container.decode(TimeInterval.self, forKey: key) {
-      return Date(timeIntervalSince1970: timestamp)
+      let seconds = try container.decodeIfPresent(TimeInterval.self, forKey: precision)
+      return BackupTimestamp.date(unixSeconds: timestamp, referenceSeconds: seconds)
     }
 
     return try container.decode(Date.self, forKey: key)
@@ -71,11 +100,15 @@ struct LocalBackupSnapshot: Identifiable, Equatable, Sendable {
   let id: String
   let createdAt: Date
   let label: String
+  var archivedAt: Date?
+  var entryCount: Int?
 }
 
 struct LocalBackupMetadata: Equatable, Sendable {
   let latestBackupDate: Date?
   let snapshots: [LocalBackupSnapshot]
+  var historyUnavailable = false
+  var hasUnreadableFiles = false
 }
 
 struct LocalBackupSnapshotWriteResult: Sendable {
@@ -87,6 +120,11 @@ struct LocalBackupSnapshotWriteResult: Sendable {
 // workerQueue. Public synchronous APIs enter that queue and async APIs submit
 // @Sendable work to it, so the service can safely cross actor boundaries.
 final class LocalBackupService: @unchecked Sendable {
+  struct HistoryCleanupError: Error {
+    let protectedSnapshotID: String?
+    let underlyingError: Error
+  }
+
   enum BackupError: LocalizedError {
     case storageUnavailable
     case noBackupFound
@@ -139,32 +177,60 @@ final class LocalBackupService: @unchecked Sendable {
     let number: UInt64
     let size: UInt64
     let modified: Date
+    let permissions: Int?
+    let generation: Data?
   }
 
   private struct LatestBackup {
     let stamp: FileStamp
+    let data: Data?
     let envelope: AppBackupEnvelope?
   }
 
-  private struct RestoreSource {
+  private struct DecodedBackup {
+    let digest: SHA256.Digest
+    let envelope: AppBackupEnvelope
+  }
+
+  struct RestoreSource: Sendable {
     let envelope: AppBackupEnvelope
     let snapshotID: String?
   }
 
   private struct CaptureDate: Decodable {
-    let createdAt: TimeInterval
+    let createdAt: Date
+    struct Budget: Decodable {
+      struct Section: Decodable {
+        enum CodingKeys: String, CodingKey { case items }
+        let count: Int
+
+        init(from decoder: Decoder) throws {
+          let container = try decoder.container(keyedBy: CodingKeys.self)
+          let items = try container.nestedUnkeyedContainer(forKey: .items)
+          guard let total = items.count else { throw BackupError.invalidContents }
+          count = total
+        }
+      }
+      let sections: [Section]
+    }
+    let budgets: [Budget]
+    var count: Int { budgets.flatMap(\.sections).reduce(0) { $0 + $1.count } }
+
+    init(from decoder: Decoder) throws {
+      let container = try decoder.container(keyedBy: AppBackupEnvelope.CodingKeys.self)
+      createdAt = try AppBackupEnvelope.decodeDate(from: container, forKey: .createdAt, precision: .createdAtSeconds)
+      budgets = try container.decode([Budget].self, forKey: .budgets)
+    }
 
     var validDate: Date? {
-      let date = Date(timeIntervalSince1970: createdAt)
-      return BudgetCalendarDay.isValid(date, utcOffset: nil) ? date : nil
+      BudgetCalendarDay.isValid(createdAt, utcOffset: nil) ? createdAt : nil
     }
   }
 
-  private var historyCache: (stamp: FileStamp, entries: [HistoryEntry])?
-  private var historyCaptureDates: [URL: (stamp: FileStamp, date: Date?)] = [:]
+  private var historyCaptureDates: [URL: (stamp: FileStamp, date: Date, count: Int)] = [:]
   private var restorePins: [UUID: String] = [:]
-  private var cachedRestoreSnapshot: (url: URL, backup: LatestBackup)?
-  private var cachedLatest: LatestBackup?
+  private var cachedRestoreSnapshot: DecodedBackup?
+  private var cachedLatest: DecodedBackup?
 
   private let storageEncoder: JSONEncoder = {
     let encoder = JSONEncoder()
@@ -214,7 +280,9 @@ final class LocalBackupService: @unchecked Sendable {
   func hasStoredBackups() throws -> Bool {
     try performSync {
       if try latestBackupDateOnWorker() != nil { return true }
-      return try !historyEntriesOnWorker().isEmpty
+      if try !historyEntriesOnWorker().isEmpty { return true }
+      guard let backupDirectoryURL else { throw BackupError.storageUnavailable }
+      return try BudgetPersistence.hasRecoveryCopy(in: backupDirectoryURL, prefix: "unreadable-latest-")
     }
   }
 
@@ -222,8 +290,8 @@ final class LocalBackupService: @unchecked Sendable {
     try performSync { try metadataOnWorker() }
   }
 
-  func metadataAsync() async throws -> LocalBackupMetadata {
-    try await performAsync { [self] in try metadataOnWorker() }
+  func metadataAsync(includeDetails: Bool = true) async throws -> LocalBackupMetadata {
+    try await performAsync { [self] in try metadataOnWorker(includeDetails: includeDetails) }
   }
 
   func latestRestoreDateAsync() async throws -> Date {
@@ -235,8 +303,14 @@ final class LocalBackupService: @unchecked Sendable {
     try performSync { try saveAutomaticBackupOnWorker(envelope) }
   }
 
-  func saveAutomaticBackupAsync(_ envelope: AppBackupEnvelope) async throws -> Date {
-    try await performAsync { [self] in try saveAutomaticBackupOnWorker(envelope) }
+  func saveAutomaticBackupAsync(_ envelope: AppBackupEnvelope, preservingHistoryID: String? = nil) async throws -> Date {
+    try await performAsync { [self] in
+      try saveAutomaticBackupOnWorker(envelope, preservingHistoryID: preservingHistoryID)
+    }
+  }
+
+  func retryHistoryCleanupAsync(preserving snapshotID: String?) async throws {
+    try await performAsync { [self] in try pruneHistoryOnWorker(preserving: snapshotID) }
   }
 
   @discardableResult
@@ -246,9 +320,12 @@ final class LocalBackupService: @unchecked Sendable {
 
   func createSnapshotAsync(
     _ envelope: AppBackupEnvelope,
-    label: String
+    label: String,
+    includeDetails: Bool = true
   ) async throws -> LocalBackupSnapshotWriteResult {
-    try await performAsync { [self] in try createSnapshotOnWorker(envelope, label: label) }
+    try await performAsync { [self] in
+      try createSnapshotOnWorker(envelope, label: label, includeDetails: includeDetails)
+    }
   }
 
   func loadMostRecentSnapshot() throws -> AppBackupEnvelope {
@@ -261,6 +338,15 @@ final class LocalBackupService: @unchecked Sendable {
 
   func loadLatestAvailableBackupAsync() async throws -> AppBackupEnvelope {
     try await performAsync { [self] in try latestRestoreSourceOnWorker().envelope }
+  }
+
+  func previewAsync(snapshotID: String?) async throws -> RestoreSource {
+    try await performAsync { [self] in
+      if let snapshotID {
+        return RestoreSource(envelope: try loadSnapshotOnWorker(id: snapshotID), snapshotID: snapshotID)
+      }
+      return try latestRestoreSourceOnWorker()
+    }
   }
 
   func beginRestoreAsync(snapshotID: String?) async throws -> (envelope: AppBackupEnvelope, token: UUID?) {
@@ -320,15 +406,47 @@ final class LocalBackupService: @unchecked Sendable {
     return data
   }
 
+  // Only files selected for import may use the older backedUpAt format.
+  // A malformed current envelope must never fall back to legacy defaults.
+  private struct ImportedFile: Decodable {
+    let envelope: AppBackupEnvelope
+    private enum LegacyKey: CodingKey { case backedUpAt }
+
+    init(from decoder: Decoder) throws {
+      let fields = try decoder.container(keyedBy: AppBackupEnvelope.CodingKeys.self)
+      if fields.contains(.createdAt) || fields.contains(.createdAtSeconds) || fields.contains(.updatedAtSeconds) {
+        envelope = try AppBackupEnvelope(from: decoder)
+        return
+      }
+
+      let legacy = try decoder.container(keyedBy: LegacyKey.self)
+      let updated = try AppBackupEnvelope.decodeDate(from: fields, forKey: .updatedAt, precision: .updatedAtSeconds)
+      let captured: Date
+      if let seconds = try? legacy.decode(TimeInterval.self, forKey: .backedUpAt) {
+        captured = Date(timeIntervalSince1970: seconds)
+      } else {
+        captured = try legacy.decodeIfPresent(Date.self, forKey: .backedUpAt) ?? updated
+      }
+      envelope = AppBackupEnvelope(
+        schemaVersion: try fields.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1,
+        createdAt: captured,
+        updatedAt: updated,
+        budgets: try fields.decode([BudgetModel].self, forKey: .budgets),
+        settings: try fields.decode(AppSettings.self, forKey: .settings),
+        selectedBudgetID: try fields.decode(BudgetID.self, forKey: .selectedBudgetID)
+      )
+    }
+  }
+
   func importedEnvelope(from data: Data) throws -> AppBackupEnvelope {
-    try performSync { try validatedEnvelope(from: data) }
+    try performSync { try validatedEnvelope(from: data, importing: true) }
   }
 
   func importedEnvelope(at url: URL) async throws -> AppBackupEnvelope {
     try await performAsync { [self] in
       // Files can also hand us a local copy already inside the app's container.
       guard url.startAccessingSecurityScopedResource() else {
-        return try validatedEnvelope(from: Self.readBackupData(at: url))
+        return try validatedEnvelope(from: Self.readBackupData(at: url), importing: true)
       }
       defer { url.stopAccessingSecurityScopedResource() }
 
@@ -340,7 +458,7 @@ final class LocalBackupService: @unchecked Sendable {
       }
       if let coordinationError { throw coordinationError }
       guard let readResult else { throw BackupError.storageUnavailable }
-      return try validatedEnvelope(from: readResult.get())
+      return try validatedEnvelope(from: readResult.get(), importing: true)
     }
   }
 
@@ -413,7 +531,11 @@ final class LocalBackupService: @unchecked Sendable {
         let modified = attributes[.modificationDate] as? Date else {
         throw BackupError.storageUnavailable
       }
-      return FileStamp(number: number.uint64Value, size: size.uint64Value, modified: modified)
+      // URLs from a directory listing can retain old resource values.
+      let resource = try? URL(fileURLWithPath: url.path).resourceValues(forKeys: [.generationIdentifierKey])
+      return FileStamp(number: number.uint64Value, size: size.uint64Value, modified: modified,
+                       permissions: (attributes[.posixPermissions] as? NSNumber)?.intValue,
+                       generation: resource?.generationIdentifier as? Data)
     } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
       return nil
     }
@@ -424,42 +546,61 @@ final class LocalBackupService: @unchecked Sendable {
     return try stamp(at: latestBackupURL, type: .typeRegular)?.modified
   }
 
+  // Preview, confirmation and archiving must observe the actual bytes, even
+  // when a file is edited in place and its modification date is restored.
+  private func decodeOnWorker(_ data: Data, cache: inout DecodedBackup?) throws -> AppBackupEnvelope {
+    let digest = SHA256.hash(data: data)
+    if let cache, cache.digest == digest { return cache.envelope }
+    let envelope = try validatedEnvelope(from: data)
+    cache = DecodedBackup(digest: digest, envelope: envelope)
+    return envelope
+  }
+
   private func latestEnvelopeOnWorker() throws -> LatestBackup? {
     guard let latestBackupURL else { throw BackupError.storageUnavailable }
     guard let identity = try stamp(at: latestBackupURL, type: .typeRegular) else {
       cachedLatest = nil
       return nil
     }
-    if let cachedLatest, cachedLatest.stamp == identity { return cachedLatest }
-
+    var data: Data?
     let envelope: AppBackupEnvelope?
     do {
       guard identity.size <= UInt64(Self.maximumBackupSize) else { throw BackupError.fileTooLarge }
-      envelope = try validatedEnvelope(from: Self.readBackupData(at: latestBackupURL))
+      let bytes = try Self.readBackupData(at: latestBackupURL)
+      data = bytes
+      envelope = try decodeOnWorker(bytes, cache: &cachedLatest)
     } catch is BackupError {
       // Keep unreadable or newer-format bytes separately when installing the next valid copy.
       envelope = nil
     }
-    let latest = LatestBackup(stamp: identity, envelope: envelope)
-    cachedLatest = latest
-    return latest
+    return LatestBackup(stamp: identity, data: data, envelope: envelope)
   }
 
-  private func metadataOnWorker() throws -> LocalBackupMetadata {
+  private func metadataOnWorker(includeDetails: Bool = true) throws -> LocalBackupMetadata {
     let historyEntries: [HistoryEntry]
     do {
       historyEntries = try historyEntriesOnWorker()
     } catch {
       guard let backup = try? latestEnvelopeOnWorker()?.envelope else { throw error }
-      return LocalBackupMetadata(latestBackupDate: backup.createdAt, snapshots: [])
+      return LocalBackupMetadata(latestBackupDate: backup.createdAt, snapshots: [], historyUnavailable: true)
     }
-    return LocalBackupMetadata(
-      latestBackupDate: latestRestoreSourceOnWorker(in: historyEntries)?.envelope.createdAt,
-      snapshots: displayedSnapshots(historyEntries)
-    )
+    let snapshots = includeDetails ? displayedSnapshots(historyEntries) : historyEntries.map(\.snapshot)
+    let latest: LatestBackup?
+    var unreadable = includeDetails && snapshots.contains { $0.entryCount == nil }
+    do {
+      latest = try latestEnvelopeOnWorker()
+      if let latest, latest.envelope == nil { unreadable = true }
+    } catch {
+      latest = nil
+      unreadable = true
+    }
+    let date = includeDetails ? latestRestoreSourceOnWorker(in: historyEntries, latest: latest)?.envelope.createdAt
+      : latest?.envelope?.createdAt
+    return LocalBackupMetadata(latestBackupDate: date, snapshots: snapshots,
+                               hasUnreadableFiles: unreadable)
   }
 
-  private func saveAutomaticBackupOnWorker(_ envelope: AppBackupEnvelope) throws -> Date {
+  private func saveAutomaticBackupOnWorker(_ envelope: AppBackupEnvelope, preservingHistoryID: String? = nil) throws -> Date {
     guard let latestBackupURL else {
       throw BackupError.storageUnavailable
     }
@@ -468,8 +609,9 @@ final class LocalBackupService: @unchecked Sendable {
     let previous = try latestEnvelopeOnWorker()
     if let previous, let stored = previous.envelope,
       stored.schemaVersion == envelope.schemaVersion, stored.selectedBudgetID == envelope.selectedBudgetID,
-      stored.updatedAt.timeIntervalSince1970 == envelope.updatedAt.timeIntervalSince1970,
+      stored.updatedAt == envelope.updatedAt,
       stored.settings == envelope.settings, stored.budgets == envelope.budgets {
+      try pruneHistoryOnWorker(preserving: preservingHistoryID)
       return previous.stamp.modified
     }
 
@@ -477,9 +619,9 @@ final class LocalBackupService: @unchecked Sendable {
     let encodedEnvelope = try compactData(for: envelope)
     var archiveURL: URL?
     if let previous {
-      if let previousEnvelope = previous.envelope {
+      if let previousEnvelope = previous.envelope, let data = previous.data {
         if !Self.hasSameHistoryState(previousEnvelope, envelope) {
-          archiveURL = try archivePreviousLatestOnWorker(at: latestBackupURL, capturedAt: previousEnvelope.createdAt)
+          archiveURL = try archivePreviousLatestOnWorker(data)
         }
       } else {
         let recovery = latestBackupURL.deletingLastPathComponent()
@@ -491,6 +633,13 @@ final class LocalBackupService: @unchecked Sendable {
     }
 
     do {
+      guard try stamp(at: latestBackupURL, type: .typeRegular) == previous?.stamp else {
+        throw BackupError.storageUnavailable
+      }
+      if let previous, previous.stamp.generation == nil, let data = previous.data,
+         try Self.readBackupData(at: latestBackupURL) != data {
+        throw BackupError.storageUnavailable
+      }
       try writeProtected(encodedEnvelope, to: latestBackupURL)
     } catch {
       if let archiveURL {
@@ -499,18 +648,17 @@ final class LocalBackupService: @unchecked Sendable {
       }
       throw error
     }
-    cachedLatest = nil
     guard let savedStamp = try stamp(at: latestBackupURL, type: .typeRegular) else {
       throw BackupError.storageUnavailable
     }
-    cachedLatest = LatestBackup(stamp: savedStamp, envelope: envelope)
-    try pruneHistoryOnWorker(preserving: archiveURL)
+    try pruneHistoryOnWorker(preserving: archiveURL?.lastPathComponent ?? preservingHistoryID)
     return savedStamp.modified
   }
 
   private func createSnapshotOnWorker(
     _ envelope: AppBackupEnvelope,
-    label: String
+    label: String,
+    includeDetails: Bool = true
   ) throws -> LocalBackupSnapshotWriteResult {
     guard let historyDirectoryURL else {
       throw BackupError.storageUnavailable
@@ -525,18 +673,15 @@ final class LocalBackupService: @unchecked Sendable {
     try validateContents(envelope)
     let encodedEnvelope = try compactData(for: envelope)
     try writeProtected(encodedEnvelope, to: snapshotURL)
-    if let identity = try? stamp(at: snapshotURL, type: .typeRegular) {
-      historyCaptureDates[snapshotURL] = (identity, envelope.createdAt)
-    }
 
-    try pruneHistoryOnWorker(preserving: snapshotURL)
+    try pruneHistoryOnWorker(preserving: snapshotURL.lastPathComponent)
     return LocalBackupSnapshotWriteResult(
       url: snapshotURL,
-      metadata: try metadataOnWorker()
+      metadata: try metadataOnWorker(includeDetails: includeDetails)
     )
   }
 
-  private func archivePreviousLatestOnWorker(at latestURL: URL, capturedAt: Date) throws -> URL {
+  private func archivePreviousLatestOnWorker(_ data: Data) throws -> URL {
     guard let historyDirectoryURL else {
       throw BackupError.storageUnavailable
     }
@@ -545,10 +690,7 @@ final class LocalBackupService: @unchecked Sendable {
     let archiveURL = historyDirectoryURL.appendingPathComponent(
       "automatic-\(Self.timestamp(creationDate))-\(UUID().uuidString.prefix(8)).\(Self.backupFileExtension)"
     )
-    try writeProtected(Self.readBackupData(at: latestURL), to: archiveURL)
-    if let identity = try? stamp(at: archiveURL, type: .typeRegular) {
-      historyCaptureDates[archiveURL] = (identity, capturedAt)
-    }
+    try writeProtected(data, to: archiveURL)
     return archiveURL
   }
 
@@ -569,18 +711,25 @@ final class LocalBackupService: @unchecked Sendable {
       }
       throw error
     }
-    guard let source = latestRestoreSourceOnWorker(in: entries) else { throw BackupError.noBackupFound }
+    let latest: LatestBackup?
+    do {
+      latest = try latestEnvelopeOnWorker()
+    } catch {
+      if let fallback = latestRestoreSourceOnWorker(in: entries, latest: nil) { return fallback }
+      throw error
+    }
+    guard let source = latestRestoreSourceOnWorker(in: entries, latest: latest) else { throw BackupError.noBackupFound }
     return source
   }
 
-  private func latestRestoreSourceOnWorker(in entries: [HistoryEntry]) -> RestoreSource? {
-    if let latestDate = try? latestBackupDateOnWorker() {
+  private func latestRestoreSourceOnWorker(in entries: [HistoryEntry], latest: LatestBackup?) -> RestoreSource? {
+    if let latestDate = latest?.stamp.modified {
       // Conflict and pre-restore snapshots can contain a superseded or remote budget.
       let newerManual = entries.prefix { $0.snapshot.createdAt > latestDate }
         .filter { $0.snapshot.label == "manual" }
       if let manual = firstReadableSnapshot(in: newerManual) { return manual }
     }
-    if let latest = try? latestEnvelopeOnWorker()?.envelope {
+    if let latest = latest?.envelope {
       return RestoreSource(envelope: latest, snapshotID: nil)
     }
     // A downloaded conflict snapshot can be the newest file while an older local copy is intact.
@@ -590,18 +739,10 @@ final class LocalBackupService: @unchecked Sendable {
 
   private func firstReadableSnapshot(in entries: [HistoryEntry]) -> RestoreSource? {
     for entry in entries {
-      guard let identity = try? stamp(at: entry.url, type: .typeRegular) else { continue }
-      let envelope: AppBackupEnvelope?
-      if let cached = cachedRestoreSnapshot, cached.url == entry.url, cached.backup.stamp == identity {
-        envelope = cached.backup.envelope
-      } else {
-        envelope = try? validatedEnvelope(from: Self.readBackupData(at: entry.url))
-        cachedRestoreSnapshot = (entry.url, LatestBackup(stamp: identity, envelope: envelope))
-        historyCaptureDates[entry.url] = (identity, envelope?.createdAt)
-      }
-      if let envelope {
-        return RestoreSource(envelope: envelope, snapshotID: entry.snapshot.id)
-      }
+      guard (try? stamp(at: entry.url, type: .typeRegular)) != nil,
+            let data = try? Self.readBackupData(at: entry.url),
+            let envelope = try? decodeOnWorker(data, cache: &cachedRestoreSnapshot) else { continue }
+      return RestoreSource(envelope: envelope, snapshotID: entry.snapshot.id)
     }
     return nil
   }
@@ -612,15 +753,18 @@ final class LocalBackupService: @unchecked Sendable {
     return entries.map { entry in
       let snapshot = entry.snapshot
       guard let identity = try? stamp(at: entry.url, type: .typeRegular) else { return snapshot }
-      let captureDate: Date?
-      if let cached = historyCaptureDates[entry.url], cached.stamp == identity {
-        captureDate = cached.date
-      } else {
-        captureDate = try? JSONDecoder().decode(CaptureDate.self, from: Self.readBackupData(at: entry.url)).validDate
-        historyCaptureDates[entry.url] = (identity, captureDate)
+      // Reuse only successful reads on filesystems with change detection.
+      if identity.generation == nil || historyCaptureDates[entry.url]?.stamp != identity {
+        guard let header = try? decoder.decode(CaptureDate.self, from: Self.readBackupData(at: entry.url)),
+              let date = header.validDate else {
+          historyCaptureDates[entry.url] = nil
+          return snapshot
+        }
+        historyCaptureDates[entry.url] = (identity, date, header.count)
       }
-      guard let captureDate else { return snapshot }
-      return LocalBackupSnapshot(id: snapshot.id, createdAt: captureDate, label: snapshot.label)
+      guard let cached = historyCaptureDates[entry.url] else { return snapshot }
+      return LocalBackupSnapshot(id: snapshot.id, createdAt: cached.date, label: snapshot.label,
+                                 archivedAt: identity.modified, entryCount: cached.count)
     }
   }
 
@@ -634,12 +778,9 @@ final class LocalBackupService: @unchecked Sendable {
 
   private func historyEntriesOnWorker() throws -> [HistoryEntry] {
     guard let historyDirectoryURL else { throw BackupError.storageUnavailable }
-    guard let identity = try stamp(at: historyDirectoryURL, type: .typeDirectory) else {
-      historyCache = nil
-      return []
-    }
-    if let historyCache, historyCache.stamp == identity { return historyCache.entries }
+    guard try stamp(at: historyDirectoryURL, type: .typeDirectory) != nil else { return [] }
 
+    // Editing a child can change its order without touching the directory date.
     let urls = try fileManager.contentsOfDirectory(
       at: historyDirectoryURL,
       includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
@@ -659,23 +800,30 @@ final class LocalBackupService: @unchecked Sendable {
         )
       )
     }
-    let sorted = Self.sortedHistoryEntries(entries)
-    historyCache = (identity, sorted)
-    return sorted
+    return Self.sortedHistoryEntries(entries)
   }
 
-  private func pruneHistoryOnWorker(preserving newSnapshot: URL?) throws {
+  // The backup is already durable. A retry trims the current history without
+  // re-creating a snapshot or replacing the automatic backup.
+  private func pruneHistoryOnWorker(preserving snapshotID: String?) throws {
+    do {
+      try removeExcessHistoryOnWorker(preserving: snapshotID)
+    } catch {
+      throw HistoryCleanupError(protectedSnapshotID: snapshotID, underlyingError: error)
+    }
+  }
+
+  private func removeExcessHistoryOnWorker(preserving snapshotID: String?) throws {
     let entries = try historyEntriesOnWorker()
     guard entries.count > maximumHistoryCount else { return }
     // Keep active restore sources and the copy just created, even if the device clock moved backwards.
     let activeSnapshotIDs = Set(restorePins.values)
     let oldest = entries.reversed().filter {
-      $0.snapshot.id != newSnapshot?.lastPathComponent && !activeSnapshotIDs.contains($0.snapshot.id)
+      $0.snapshot.id != snapshotID && !activeSnapshotIDs.contains($0.snapshot.id)
     }
     for entry in oldest.prefix(entries.count - maximumHistoryCount) {
       try fileManager.removeItem(at: entry.url)
       historyCaptureDates[entry.url] = nil
-      if cachedRestoreSnapshot?.url == entry.url { cachedRestoreSnapshot = nil }
     }
   }
 
@@ -688,12 +836,14 @@ final class LocalBackupService: @unchecked Sendable {
     }
   }
 
-  private func validatedEnvelope(from data: Data) throws -> AppBackupEnvelope {
+  private func validatedEnvelope(from data: Data, importing: Bool = false) throws -> AppBackupEnvelope {
     guard data.count <= Self.maximumBackupSize else { throw BackupError.fileTooLarge }
     let envelope: AppBackupEnvelope
 
     do {
-      envelope = try decoder.decode(AppBackupEnvelope.self, from: data)
+      envelope = importing
+        ? try decoder.decode(ImportedFile.self, from: data).envelope
+        : try decoder.decode(AppBackupEnvelope.self, from: data)
     } catch {
       throw BackupError.invalidContents
     }
@@ -839,13 +989,9 @@ final class LocalBackupService: @unchecked Sendable {
       taxPercent: taxPercent
     )
     guard calculated.netAmount.isFinite, calculated.netAmount > 0 else { return false }
-    let net = SalaryTaxDetails.roundedMoney(entry.amount)
-    let tax = SalaryTaxDetails.roundedMoney(taxAmount)
-    if net == calculated.netAmount, tax == calculated.taxAmount { return true }
-    // Older calculations could round a half-cent in the other direction.
-    return abs(calculated.netAmount - net) < 0.011
-      && abs(calculated.taxAmount - tax) < 0.011
-      && SalaryTaxDetails.roundedMoney(net + tax) == calculated.grossAmount
+    return (entry.amount == calculated.netAmount && taxAmount == calculated.taxAmount
+      && grossAmount == calculated.grossAmount && taxPercent == calculated.taxPercent)
+      || entry.hasLegacyRounding
   }
 
   private static func timestamp(_ date: Date = Date()) -> String {

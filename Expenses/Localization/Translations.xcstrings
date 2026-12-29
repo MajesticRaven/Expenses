@@ -103,6 +103,23 @@
         }
       }
     },
+    "amountMaximum": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a valid amount up to 9,999,999,999,999.99 without loss of precision."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Введите сумму не более 9 999 999 999 999,99 без потери точности."
+          }
+        }
+      }
+    },
     "annualWithdrawalDateHint": {
       "extractionState": "manual",
       "localizations": {
@@ -460,6 +477,57 @@
         }
       }
     },
+    "backupAutomaticFile": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Automatic backup"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Автоматическая копия"
+          }
+        }
+      }
+    },
+    "backupCleanupFailed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Backup saved. Couldn’t remove older copies."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Копия сохранена. Не удалось удалить старые версии."
+          }
+        }
+      }
+    },
+    "backupCleanupRetry": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Retry backup history cleanup"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Повторить очистку истории копий"
+          }
+        }
+      }
+    },
     "backupCreatedMessage": {
       "extractionState": "manual",
       "localizations": {
@@ -558,6 +626,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Локальная резервная копия не найдена."
+          }
+        }
+      }
+    },
+    "backupPending": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Waiting for local backup"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ожидает локального копирования"
           }
         }
       }
@@ -987,23 +1072,6 @@
         }
       }
     },
-    "createDriveRecoveryFailed": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Couldn't create a recovery copy before restoring from Google Drive"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Не удалось создать страховочную копию перед восстановлением из Google Drive"
-          }
-        }
-      }
-    },
     "currency": {
       "extractionState": "manual",
       "localizations": {
@@ -1180,13 +1248,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "The saved file could not be read. Open Settings to restore a local backup or import a file. Saving and sync are paused until recovery."
+            "value": "The saved file could not be read. In Settings, restore a local backup or import a complete JSON file. Saving is paused until recovery."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Сохранённый файл не удалось прочитать. Открой настройки и восстанови локальную копию или импортируй файл. До восстановления запись и синхронизация приостановлены."
+            "value": "Не удалось прочитать сохранённый файл. В настройках восстанови локальную копию или импортируй полный файл JSON. До восстановления запись приостановлена."
           }
         }
       }
@@ -1323,346 +1391,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Готово"
-          }
-        }
-      }
-    },
-    "driveAlreadySyncingMessage": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Wait for the current Google Drive operation to finish and try again."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Дождись завершения текущей операции Google Drive и попробуй снова."
-          }
-        }
-      }
-    },
-    "driveAlreadySyncingTitle": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sync already in progress"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Синхронизация уже выполняется"
-          }
-        }
-      }
-    },
-    "driveAuthenticationUnavailable": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Couldn’t start Google sign-in."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Не удалось начать вход через Google."
-          }
-        }
-      }
-    },
-    "driveAuthorizationCancelled": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Google sign-in was cancelled."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Вход через Google отменён."
-          }
-        }
-      }
-    },
-    "driveAuthorizationFailed": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Google sign-in failed."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Не удалось войти через Google."
-          }
-        }
-      }
-    },
-    "driveBackupChanged": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The Google Drive backup changed during sync. Try again."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Резервная копия Google Drive изменилась во время синхронизации. Повторите попытку."
-          }
-        }
-      }
-    },
-    "driveBackupInvalid": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The Google Drive file is not a valid Expenses backup."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Файл Google Drive не является корректной резервной копией Expenses."
-          }
-        }
-      }
-    },
-    "driveBackupNotFoundMessage": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "There is no saved app state in Google Drive yet."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "В Google Drive пока нет сохранённого состояния приложения."
-          }
-        }
-      }
-    },
-    "driveBackupNotFoundTitle": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Backup not found"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Бэкап не найден"
-          }
-        }
-      }
-    },
-    "driveBackupTooLarge": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The Google Drive backup is too large."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Резервная копия Google Drive слишком большая."
-          }
-        }
-      }
-    },
-    "driveBackupUnsupported": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The Google Drive backup uses unsupported schema version %1$@."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Версия резервной копии Google Drive %1$@ не поддерживается."
-          }
-        }
-      }
-    },
-    "driveConflictMessage": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Local and remote data changed independently. A local snapshot was saved: %1$@. Restore from Drive, or tap Back up now to keep the local version."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Локальные и удалённые данные изменились независимо. Локальная копия сохранена: %1$@. Восстанови данные из Drive либо нажми «Сделать бэкап сейчас», чтобы оставить локальную версию."
-          }
-        }
-      }
-    },
-    "driveConflictTitle": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Google Drive conflict"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Конфликт Google Drive"
-          }
-        }
-      }
-    },
-    "driveInvalidAuthorization": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Google returned an invalid sign-in response."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Google вернул некорректный ответ авторизации."
-          }
-        }
-      }
-    },
-    "driveRestoreChangedMessage": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Data changed while the backup was downloading. Start restore again to avoid losing the new edits."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Во время загрузки бэкапа данные были изменены. Повтори восстановление, чтобы случайно не потерять новые правки."
-          }
-        }
-      }
-    },
-    "driveRestoreChangedTitle": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Local data changed"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Локальные данные изменились"
-          }
-        }
-      }
-    },
-    "driveRestoreFailedTitle": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Couldn't restore backup"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Не удалось восстановить бэкап"
-          }
-        }
-      }
-    },
-    "driveServerError": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Google Drive returned an error (code %1$@)."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Google Drive вернул ошибку (код %1$@)."
-          }
-        }
-      }
-    },
-    "driveSyncFailedTitle": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Couldn't sync Google Drive"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Не удалось синхронизировать Google Drive"
-          }
-        }
-      }
-    },
-    "driveTokenExchangeFailed": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Couldn’t complete Google sign-in."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Не удалось завершить вход через Google."
           }
         }
       }
@@ -1922,6 +1650,40 @@
         }
       }
     },
+    "failedFeeds": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Couldn’t verify rates from %1$@. Check your connection and retry."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Не удалось проверить курс %1$@. Проверьте подключение и повторите."
+          }
+        }
+      }
+    },
+    "fileCaptured": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Backup from %1$@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Копия от %1$@"
+          }
+        }
+      }
+    },
     "fileCorrupt": {
       "extractionState": "manual",
       "localizations": {
@@ -2007,665 +1769,53 @@
         }
       }
     },
-    "folderAlreadySyncingMessage": {
+    "fileTransfer": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Wait for it to finish, then choose a version again."
+            "value": "Transfer data"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Дождись её завершения и снова выбери версию."
+            "value": "Перенос данных"
           }
         }
       }
     },
-    "folderAlreadySyncingTitle": {
+    "fileTransferHint": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Sync is in progress"
+            "value": "Save a JSON file and open it in Expenses on another device. It contains unencrypted financial data."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Синхронизация уже выполняется"
+            "value": "Сохрани файл JSON и импортируй его в Expenses на другом устройстве. Финансовые данные в файле не зашифрованы."
           }
         }
       }
     },
-    "folderSync": {
+    "fractionalImport": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Sync through Files"
+            "value": "Original fractions are kept. Totals above are rounded to cents after adding by currency. Entries are rounded for display only."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Синхронизация через «Файлы»"
-          }
-        }
-      }
-    },
-    "folderSyncChangeFolder": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Change folder"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Изменить папку"
-          }
-        }
-      }
-    },
-    "folderSyncChooseFolder": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Choose folder"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Выбрать папку"
-          }
-        }
-      }
-    },
-    "folderSyncChooseHint": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Choose a cloud folder for automatic data sync."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Выбери облачную папку для автоматического обмена данными."
-          }
-        }
-      }
-    },
-    "folderSyncConflict": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Data on this iPhone and in the cloud folder changed separately. Choose which version to keep."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Данные на этом iPhone и в облачной папке изменились отдельно. Выбери, какую версию сохранить."
-          }
-        }
-      }
-    },
-    "folderSyncDisconnect": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Disconnect folder"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Отключить папку"
-          }
-        }
-      }
-    },
-    "folderSyncFolder": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Folder"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Папка"
-          }
-        }
-      }
-    },
-    "folderSyncKeepLocal": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Save iPhone data to folder"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Сохранить данные iPhone в папке"
-          }
-        }
-      }
-    },
-    "folderSyncKeepLocalConfirmationMessage": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "A local copy of the current folder data will be saved before replacing it."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Перед заменой приложение сохранит локальную копию текущих данных из папки."
-          }
-        }
-      }
-    },
-    "folderSyncKeepLocalConfirmationTitle": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Replace folder data?"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Заменить данные в папке?"
-          }
-        }
-      }
-    },
-    "folderSyncLastSync": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Last sync"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Последняя синхронизация"
-          }
-        }
-      }
-    },
-    "folderSyncNotSyncedYet": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "not yet"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ещё не было"
-          }
-        }
-      }
-    },
-    "folderSyncNow": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sync now"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Синхронизировать сейчас"
-          }
-        }
-      }
-    },
-    "folderSyncSubtitle": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Choose the same Dropbox or other cloud folder in Files on each device. Changes sync when the app opens and after edits."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Выбери папку Dropbox или другого облака в «Файлах» на каждом устройстве. Изменения передаются при открытии приложения и после редактирования."
-          }
-        }
-      }
-    },
-    "folderSyncUseFolder": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Use folder data"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Использовать данные из папки"
-          }
-        }
-      }
-    },
-    "folderSyncUseFolderConfirmationMessage": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "A local recovery copy will be saved before replacing the data."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Перед заменой приложение сохранит локальную страховочную копию."
-          }
-        }
-      }
-    },
-    "folderSyncUseFolderConfirmationTitle": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Replace iPhone data?"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Заменить данные iPhone?"
-          }
-        }
-      }
-    },
-    "folderSyncing": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Syncing..."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Синхронизация..."
-          }
-        }
-      }
-    },
-    "googleDriveAutoBackupEnabled": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Auto backup after every change is enabled."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Автобэкап после каждого изменения включён."
-          }
-        }
-      }
-    },
-    "googleDriveAutoBackupHint": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "After sign-in, changes will be uploaded to Google Drive automatically after each edit."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "После входа изменения будут автоматически отправляться в Google Drive после каждого редактирования."
-          }
-        }
-      }
-    },
-    "googleDriveBackup": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Google Drive backup"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Google Drive бэкап"
-          }
-        }
-      }
-    },
-    "googleDriveBackupNow": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Back up now"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Сделать бэкап сейчас"
-          }
-        }
-      }
-    },
-    "googleDriveBackupSubtitle": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Your local state stays on the device, and a copy is automatically saved to a hidden Google Drive app folder."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Локальное состояние остаётся на устройстве, а копия автоматически сохраняется в скрытую папку Google Drive."
-          }
-        }
-      }
-    },
-    "googleDriveConnect": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sign in with Google"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Войти через Google"
-          }
-        }
-      }
-    },
-    "googleDriveConnected": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Connected account"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Подключённый аккаунт"
-          }
-        }
-      }
-    },
-    "googleDriveDisconnect": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Sign out of Google"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Выйти из Google"
-          }
-        }
-      }
-    },
-    "googleDriveDisconnectConfirmationMessage": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Automatic backups will stop, and the current Google authorization will be removed from this device."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Автоматический бэкап остановится, а текущая авторизация Google будет удалена с устройства."
-          }
-        }
-      }
-    },
-    "googleDriveDisconnectConfirmationTitle": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Disconnect Google Drive?"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Отключить Google Drive?"
-          }
-        }
-      }
-    },
-    "googleDriveLastBackup": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Last backup"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Последний бэкап"
-          }
-        }
-      }
-    },
-    "googleDriveNoBackupYet": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "no successful backup yet"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "ещё не было успешного бэкапа"
-          }
-        }
-      }
-    },
-    "googleDriveNotConnected": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Google Drive is not connected yet."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Google Drive ещё не подключён."
-          }
-        }
-      }
-    },
-    "googleDriveRestore": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Restore from Drive"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Восстановить из Drive"
-          }
-        }
-      }
-    },
-    "googleDriveRestoreConfirmationMessage": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The app's current local state will be replaced with the backup from Google Drive."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Текущее локальное состояние приложения будет заменено резервной копией из Google Drive."
-          }
-        }
-      }
-    },
-    "googleDriveRestoreConfirmationTitle": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Restore data from Google Drive?"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Восстановить данные из Google Drive?"
-          }
-        }
-      }
-    },
-    "googleDriveSetupRequired": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Google Drive is unavailable in this build of the app."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Google Drive недоступен в этой сборке приложения."
-          }
-        }
-      }
-    },
-    "googleDriveSyncingNow": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Syncing with Google Drive..."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Синхронизация с Google Drive..."
-          }
-        }
-      }
-    },
-    "googleSignInFailedTitle": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Couldn't sign in to Google"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Не удалось войти в Google"
+            "value": "Исходные дроби сохраняются. Итоги выше округлены до сотых после сложения по валютам. Строки округлены только для показа."
           }
         }
       }
@@ -2683,6 +1833,125 @@
           "stringUnit": {
             "state": "translated",
             "value": "Брутто зарплата"
+          }
+        }
+      }
+    },
+    "hiddenIncluded": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Includes hidden categories · Review"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Включая скрытые категории · Посмотреть"
+          }
+        }
+      }
+    },
+    "historyArchive": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Archived %1$@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В архиве с %1$@"
+          }
+        }
+      }
+    },
+    "historyContent": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Captured %1$@ · Entries: %2$@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Содержимое от %1$@ · Записей %2$@"
+          }
+        }
+      }
+    },
+    "historyEmpty": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "No backups"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Нет копий"
+          }
+        }
+      }
+    },
+    "historyLoading": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Loading backups…"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Загрузка копий…"
+          }
+        }
+      }
+    },
+    "historyPartial": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Some backups are unavailable"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Часть копий недоступна"
+          }
+        }
+      }
+    },
+    "historyUnavailable": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Backup history unavailable"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "История копий недоступна"
           }
         }
       }
@@ -2789,6 +2058,57 @@
         }
       }
     },
+    "keepRates": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Existing rates are kept for tabs without quotes. Missing feeds will be requested."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Для вкладок без котировок сохранятся местные курсы. Приложение запросит недостающие данные."
+          }
+        }
+      }
+    },
+    "keepTabs": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "These tabs will keep their local data and visibility settings: %1$@."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сохранятся данные и настройки видимости вкладок, которых нет в файле: %1$@."
+          }
+        }
+      }
+    },
+    "keepWithdrawal": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Your current withdrawal total and limit will stay unchanged."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Текущая сумма снятий и лимит не изменятся."
+          }
+        }
+      }
+    },
     "languageTitle": {
       "extractionState": "manual",
       "localizations": {
@@ -2806,6 +2126,23 @@
         }
       }
     },
+    "legacyRounding": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "This salary uses earlier rounding. The original net amount is preserved."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Здесь применено прежнее округление зарплаты. Исходная сумма после налога сохранена."
+          }
+        }
+      }
+    },
     "light": {
       "extractionState": "manual",
       "localizations": {
@@ -2819,6 +2156,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Светлая"
+          }
+        }
+      }
+    },
+    "linkedDeletion": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Poland will also lose %1$@ linked income entries totalling %2$@."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "В Польше также исчезнут связанные доходы (%1$@) на сумму %2$@."
           }
         }
       }
@@ -2897,13 +2251,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Export file"
+            "value": "Export JSON file"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Экспорт в файл"
+            "value": "Экспорт в файл JSON"
           }
         }
       }
@@ -2982,13 +2336,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Import file"
+            "value": "Import JSON file"
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Импорт из файла"
+            "value": "Импорт из файла JSON"
           }
         }
       }
@@ -3033,13 +2387,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Budget entries and settings will be replaced by the contents of “%1$@”."
+            "value": "“%1$@” will replace app settings and entries on the included tabs."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Записи и настройки будут заменены содержимым файла «%1$@»."
+            "value": "Файл «%1$@» заменит настройки приложения и записи на вкладках из файла."
           }
         }
       }
@@ -3118,13 +2472,30 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Backups stay on this device. You can save a file in Files or move it to another device."
+            "value": "Local backups stay on this device."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Копии хранятся на устройстве. Файл можно сохранить в «Файлы» или отправить на другое устройство."
+            "value": "Локальные копии хранятся на этом устройстве."
+          }
+        }
+      }
+    },
+    "localChanged": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Local data changed. Try again."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Данные на устройстве изменились. Попробуй ещё раз."
           }
         }
       }
@@ -3282,6 +2653,23 @@
         }
       }
     },
+    "movedTo": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open salary in Company · %1$@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Открыть зарплату в компании · %1$@"
+          }
+        }
+      }
+    },
     "namePlaceholder": {
       "extractionState": "manual",
       "localizations": {
@@ -3295,6 +2683,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Название"
+          }
+        }
+      }
+    },
+    "nameRequired": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a name."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Введите название."
           }
         }
       }
@@ -3588,6 +2993,23 @@
         }
       }
     },
+    "oldestRate": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Based on rates from %1$@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "По курсам от %1$@"
+          }
+        }
+      }
+    },
     "partialRateRefreshMessage": {
       "extractionState": "manual",
       "localizations": {
@@ -3741,6 +3163,23 @@
         }
       }
     },
+    "preliminary": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Preliminary balance"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Предварительный баланс"
+          }
+        }
+      }
+    },
     "prepareExportFailed": {
       "extractionState": "manual",
       "localizations": {
@@ -3754,6 +3193,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Не удалось подготовить файл экспорта"
+          }
+        }
+      }
+    },
+    "primaryChanged": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Saved data is available again. Check it before replacing it."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Данные снова доступны. Проверьте их перед заменой."
           }
         }
       }
@@ -3839,6 +3295,40 @@
           "stringUnit": {
             "state": "translated",
             "value": "%1$@ → %2$@ · %3$@"
+          }
+        }
+      }
+    },
+    "rateProgress": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Updating %1$@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Обновляем %1$@"
+          }
+        }
+      }
+    },
+    "rateReady": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Received %1$@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Получены %1$@"
           }
         }
       }
@@ -3941,6 +3431,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Не удалось прочитать выбранный файл"
+          }
+        }
+      }
+    },
+    "recordSummary": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Changed %1$@ · Entries: %2$@"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Изменено %1$@ · Записей %2$@"
           }
         }
       }
@@ -4132,6 +3639,23 @@
         }
       }
     },
+    "retry": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Retry"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Повторить"
+          }
+        }
+      }
+    },
     "russian": {
       "extractionState": "manual",
       "localizations": {
@@ -4251,6 +3775,23 @@
         }
       }
     },
+    "salarySuggestion": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Treat as salary"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Учитывать как зарплату"
+          }
+        }
+      }
+    },
     "salarySyncHint": {
       "extractionState": "manual",
       "localizations": {
@@ -4349,23 +3890,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Сохранить дату"
-          }
-        }
-      }
-    },
-    "saveDriveConflictFailed": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Couldn't save a local copy of the Google Drive conflict"
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Не удалось сохранить локальную копию при конфликте Google Drive"
           }
         }
       }
@@ -4886,13 +4410,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Saved data could not be read. Restore a local backup or import a file in Settings. Saving and sync are paused."
+            "value": "Saved data is unavailable. In Settings, restore a local backup or import a complete JSON file to resume editing."
           }
         },
         "ru": {
           "stringUnit": {
             "state": "translated",
-            "value": "Не удалось прочитать сохранённые данные. Восстановите локальную копию или импортируйте файл в настройках. Запись и синхронизация приостановлены."
+            "value": "Сохранённые данные недоступны. Чтобы продолжить работу, восстанови локальную копию или импортируй полный файл JSON в настройках."
           }
         }
       }
@@ -4910,142 +4434,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "Хранилище приложения недоступно."
-          }
-        }
-      }
-    },
-    "syncConflictingFiles": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The cloud folder contains a conflicting copy. Review it in Files before syncing again."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "В облачной папке есть конфликтная копия. Проверьте её в «Файлах» перед следующей синхронизацией."
-          }
-        }
-      }
-    },
-    "syncFileChanged": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The file changed during sync. Sync again to check the latest version."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Файл изменился во время синхронизации. Запустите её снова, чтобы проверить актуальную версию."
-          }
-        }
-      }
-    },
-    "syncFolderUnavailable": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The selected folder is unavailable. Check Files or choose the folder again."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Выбранная папка недоступна. Проверьте её в «Файлах» или выберите папку заново."
-          }
-        }
-      }
-    },
-    "syncInvalidBackup": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The sync file is not a valid Expenses backup."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Файл синхронизации не является корректной резервной копией Expenses."
-          }
-        }
-      }
-    },
-    "syncLocalChanged": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Local data changed during sync. Try again."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Локальные данные изменились во время синхронизации. Повторите попытку."
-          }
-        }
-      }
-    },
-    "syncMissingBackup": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The sync file no longer exists in the selected folder."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Файл синхронизации больше не найден в выбранной папке."
-          }
-        }
-      }
-    },
-    "syncNoFolder": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Choose a sync folder in Files first."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Сначала выберите папку синхронизации в «Файлах»."
-          }
-        }
-      }
-    },
-    "syncSessionChanged": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "The sync folder changed. Try again."
-          }
-        },
-        "ru": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Папка синхронизации изменилась. Повторите попытку."
           }
         }
       }
@@ -5097,6 +4485,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Налог, %"
+          }
+        }
+      }
+    },
+    "taxPrecision": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a rate from 0 to 99.99% with up to two decimal places."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Введите ставку от 0 до 99,99 % с точностью до двух знаков."
           }
         }
       }
@@ -5203,6 +4608,40 @@
         }
       }
     },
+    "unknownData": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Data unavailable"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Данные недоступны"
+          }
+        }
+      }
+    },
+    "unknownWithdrawal": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Withdrawal amount unknown"
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Сумма вывода неизвестна"
+          }
+        }
+      }
+    },
     "unsupportedCurrencyMessage": {
       "extractionState": "manual",
       "localizations": {
@@ -5267,6 +4706,23 @@
           "stringUnit": {
             "state": "translated",
             "value": "Видимые блоки"
+          }
+        }
+      }
+    },
+    "zeroNet": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Net pay must be at least 0.01 after rounding."
+          }
+        },
+        "ru": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "После округления должно остаться не менее 0,01."
           }
         }
       }

@@ -26,6 +26,7 @@ struct BudgetScreen: View {
     @State private var editorPresentation: EntryEditorPresentation?
     @State private var activeSheet: ActiveSheet?
     @State private var pendingEntryDeletion: EntryDeletion?
+    @State private var movedSalaryID: UUID?
     @State private var isShowingSearch = false
     @State private var searchSelection: EntryEditorPresentation?
 
@@ -43,79 +44,28 @@ struct BudgetScreen: View {
     }
 
     var body: some View {
-        let metrics = store.metrics(for: budgetID)
-        let salaries = budgetID == .poland ? store.businessSalaries : []
         List {
             if store.needsStorageRecovery {
                 Section {
-                    WarningCard(message: store.needsSettingsRecovery ? ui.settingsRecoveryMessage : ui.storageRecoveryMessage)
-                    Button(ui.settings, action: onOpenSettings)
+                    WarningCard(message: store.needsSettingsRecovery ? ui.text("unknownWithdrawal") : ui.text("unknownData"))
+                    Text(store.needsSettingsRecovery ? ui.settingsRecoveryMessage : ui.storageRecoveryMessage)
+                    Button(ui.settings, action: onOpenSettings).accessibilityIdentifier("recovery.settings")
+                    Button(ui.text("retry")) { Task { await store.handleAppActivation() } }
                 }
             }
-            Section {
-                overview(metrics)
-                    .listRowInsets(EdgeInsets())
-                    .listRowBackground(Color.clear)
-                    .listRowSeparator(.hidden)
-            }
-
-            if !salaries.isEmpty {
-                Section {
-                    ForEach(salaries) { entry in
-                        linkedSalary(entry)
+            if !store.needsStorageRecovery || store.needsSettingsRecovery {
+                if !store.needsStorageRecovery {
+                    Section {
+                        overview(store.metrics(for: budgetID))
+                            .listRowInsets(EdgeInsets())
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
                     }
-                } header: {
-                    Label(ui.companySalary, systemImage: "link")
-                } footer: {
-                    Text(ui.salaryLinkedHint)
                 }
-            }
-
-            ForEach(visibleSections) { section in
-                Section {
-                    ForEach(section.items) { entry in
-                        entryRow(entry, section: section)
-                            .swipeActions {
-                                Button(ui.delete, role: .destructive) {
-                                    pendingEntryDeletion = EntryDeletion(
-                                        entry: entry,
-                                        sectionID: section.id
-                                    )
-                                }
-                            }
-                    }
-                    if section.items.isEmpty {
-                        Text(emptySectionTitle(section, hasLinkedSalaries: !salaries.isEmpty))
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .padding(.vertical, 6)
-                    }
-                    Button {
-                        presentEditor(section: section, in: budgetID)
-                    } label: {
-                        Label(ui.add, systemImage: "plus.circle.fill")
-                            .frame(minHeight: 32)
-                    }
-                    .buttonStyle(.borderless)
-                    .disabled(store.needsStorageRecovery)
-                    if budgetID == .business && section.kind == .expense {
-                        Button {
-                            presentEditor(section: section, in: budgetID, salary: true)
-                        } label: {
-                            Label(ui.addSalary, systemImage: "person.crop.circle.badge.plus")
-                                .frame(minHeight: 32)
-                        }
-                        .buttonStyle(.borderless)
-                        .disabled(store.needsStorageRecovery)
-                    }
-                } header: {
-                    Text(ui.displayTitle(for: section, in: budgetID))
+                accountSections.disabled(!store.canEdit)
+                if let panel = appliedExchangePanel, !store.isSystemBlockHidden(.exchangeRates, in: budgetID) {
+                    exchangeSection(panel)
                 }
-            }
-
-            if let panel = appliedExchangePanel,
-               !store.isSystemBlockHidden(.exchangeRates, in: budgetID) {
-                exchangeSection(panel)
             }
         }
         .listStyle(.insetGrouped)
@@ -125,18 +75,33 @@ struct BudgetScreen: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button(ui.search, systemImage: "magnifyingglass") { isShowingSearch = true }
+                    .disabled(!store.canEdit)
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button(ui.categories, systemImage: "square.stack.3d.up") { activeSheet = .categoryManager }
+                        .disabled(!store.canEdit)
                     Button(ui.settings, systemImage: "gearshape", action: onOpenSettings)
                 } label: {
                     Image(systemName: "ellipsis")
                 }
                 .accessibilityLabel(ui.settings + ", " + ui.categories)
+                .accessibilityIdentifier("dashboard.menu")
             }
         }
         .refreshable { await store.refreshRates(for: budgetID) }
+        .confirmationDialog(ui.moveSalary, isPresented: Binding(
+            get: { movedSalaryID != nil },
+            set: { if !$0 { movedSalaryID = nil } }
+        ), titleVisibility: .visible, presenting: movedSalaryID) { id in
+            if let section = store.budget(for: .business).sections.first(where: { $0.items.contains { $0.id == id } }),
+               let salary = section.items.first(where: { $0.id == id }) {
+                Button(ui.text("movedTo", ui.displayTitle(for: section, in: .business))) {
+                    presentEditor(section: section, entry: salary, in: .business)
+                }
+            }
+            Button(ui.done, role: .cancel) { movedSalaryID = nil }
+        }
         .sheet(isPresented: $isShowingSearch, onDismiss: {
             editorPresentation = searchSelection
             searchSelection = nil
@@ -156,11 +121,13 @@ struct BudgetScreen: View {
                 case .dismiss:
                     editorPresentation = nil
                 case let .save(name, amount, currency, taxDetails):
-                    if store.upsertEntry(budgetID: presentation.budgetID, sectionID: presentation.section.id,
-                                         entryID: presentation.state.entryID, name: name, amount: amount,
-                                         currency: currency, taxDetails: taxDetails,
-                                         expectedEntry: presentation.state.originalEntry) {
-                        editorPresentation = nil
+                    Task {
+                        if await store.edit({
+                            store.upsertEntry(budgetID: presentation.budgetID, sectionID: presentation.section.id,
+                                              entryID: presentation.state.entryID, name: name, amount: amount,
+                                              currency: currency, taxDetails: taxDetails,
+                                              expectedEntry: presentation.state.originalEntry)
+                        }) { editorPresentation = nil }
                     }
                 }
             }
@@ -187,37 +154,103 @@ struct BudgetScreen: View {
             set: { if !$0 { pendingEntryDeletion = nil } }
         ), titleVisibility: .visible, presenting: pendingEntryDeletion) { deletion in
             Button(ui.delete, role: .destructive) {
-                store.deleteEntry(deletion.entry.id, from: deletion.sectionID, in: budgetID,
-                                  expectedEntry: deletion.entry)
+                Task {
+                    await store.edit {
+                        store.deleteEntry(deletion.entry.id, from: deletion.sectionID, in: budgetID,
+                                          expectedEntry: deletion.entry)
+                    }
+                }
                 pendingEntryDeletion = nil
             }
             Button(ui.cancel, role: .cancel) { pendingEntryDeletion = nil }
         } message: { deletion in
-            Text(ui.deleteEntryConfirmationMessage(name: deletion.entry.name))
+            Text(ui.deleteEntryConfirmationMessage(name: deletion.entry.name)
+                 + ui.linkedDeletion([deletion.entry], in: budgetID))
         }
         .storeAlert(using: store, isEnabled: store.selectedBudgetID == budgetID
                     && editorPresentation == nil && activeSheet == nil && pendingEntryDeletion == nil
                     && !isShowingSettings && !isShowingSearch)
     }
 
+    @ViewBuilder private var accountSections: some View {
+        let salaries = budgetID == .poland ? store.businessSalaries : []
+        if !salaries.isEmpty {
+            Section {
+                ForEach(salaries) { entry in
+                    linkedSalary(entry)
+                }
+            } header: {
+                Label(ui.companySalary, systemImage: "link")
+            } footer: {
+                Text(ui.salaryLinkedHint)
+            }
+        }
+
+        ForEach(visibleSections) { section in
+            Section {
+                ForEach(section.items) { entry in
+                    entryRow(entry, section: section)
+                        .swipeActions {
+                            Button(ui.delete, role: .destructive) {
+                                pendingEntryDeletion = EntryDeletion(
+                                    entry: entry,
+                                    sectionID: section.id
+                                )
+                            }
+                        }
+                }
+                if section.items.isEmpty {
+                    Text(emptySectionTitle(section, hasLinkedSalaries: !salaries.isEmpty))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .padding(.vertical, 6)
+                }
+                Button {
+                    presentEditor(section: section, in: budgetID)
+                } label: {
+                    Label(ui.add, systemImage: "plus.circle.fill")
+                        .frame(minHeight: 32)
+                }
+                .buttonStyle(.borderless)
+                .disabled(store.needsStorageRecovery)
+                if budgetID == .business && section.kind == .expense {
+                    Button {
+                        presentEditor(section: section, in: budgetID, salary: true)
+                    } label: {
+                        Label(ui.addSalary, systemImage: "person.crop.circle.badge.plus")
+                            .frame(minHeight: 32)
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(store.needsStorageRecovery)
+                }
+            } header: {
+                Text(ui.displayTitle(for: section, in: budgetID))
+            }
+        }
+    }
+
     private func overview(_ metrics: BudgetMetrics) -> some View {
         let upcomingPayday = store.upcomingPayday(for: budget)
         return VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 8) {
-                Text(ui.availableBalance)
+                Text(metrics.hasMissingExchangeRates ? ui.text("preliminary") : ui.availableBalance)
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.secondary)
-                Text(money(metrics.remainder))
+                AdaptiveAmount(money(metrics.remainder))
                     .font(.system(.largeTitle, design: .rounded, weight: .bold))
                     .foregroundStyle(metrics.remainder < 0 ? Color.danger : Color.primaryText)
                     .monospacedDigit()
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.6)
             }
             .padding(.top, 16)
             .accessibilityElement(children: .combine)
 
-            let columns = [GridItem(.adaptive(minimum: dynamicTypeSize.isAccessibilitySize ? 260 : 145), spacing: 12)]
+            if store.settings.hiddenSectionIDsByBudget[budgetID.rawValue]?.isEmpty == false {
+                Button(ui.text("hiddenIncluded"), systemImage: "eye.slash", action: onOpenSettings)
+                    .buttonStyle(.borderless)
+            }
+            rateDetails(metrics)
+            let columns = dynamicTypeSize.isAccessibilitySize
+                ? [GridItem(.flexible())] : [GridItem(.adaptive(minimum: 145), spacing: 12)]
             LazyVGrid(columns: columns, spacing: 12) {
                 summaryMetric(ui.plannedIncome, value: metrics.totalIncome, icon: "arrow.down.left", color: .highlightCyan)
                 summaryMetric(ui.plannedExpenses, value: metrics.totalExpenses, icon: "arrow.up.right", color: .primaryText)
@@ -236,7 +269,7 @@ struct BudgetScreen: View {
             if budget.summaryMode == .dailyAllowance,
                upcomingPayday != nil || !store.isSystemBlockHidden(.payday, in: budgetID) {
                 VStack(alignment: .leading, spacing: 12) {
-                    if upcomingPayday != nil {
+                    if upcomingPayday != nil && !metrics.hasMissingExchangeRates {
                         let layout = dynamicTypeSize.isAccessibilitySize
                             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8))
                             : AnyLayout(HStackLayout(spacing: 8))
@@ -244,7 +277,7 @@ struct BudgetScreen: View {
                             Label(ui.dailyAllowanceTitle, systemImage: "sun.max")
                                 .font(.subheadline)
                             if !dynamicTypeSize.isAccessibilitySize { Spacer(minLength: 8) }
-                            Text(money(metrics.primaryValue))
+                            AdaptiveAmount(money(metrics.primaryValue))
                                 .font(.headline).monospacedDigit()
                         }
                         .foregroundStyle(metrics.primaryValue < 0 ? Color.danger : Color.highlightCyan)
@@ -277,21 +310,48 @@ struct BudgetScreen: View {
                 .padding(16)
                 .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: 20))
             }
-            if metrics.hasMissingExchangeRates {
-                WarningCard(message: ui.missingExchangeRatesWarning(excludedEntryCount: metrics.excludedEntryCount))
-            }
         }
         .padding(.bottom, 4)
+    }
+
+    @ViewBuilder private func rateDetails(_ metrics: BudgetMetrics) -> some View {
+        if metrics.hasMissingExchangeRates {
+            DisclosureGroup(ui.missingExchangeRatesWarning(excludedEntryCount: metrics.excludedEntryCount)) {
+                ForEach(SectionKind.allCases) { kind in
+                    if let totals = metrics.excluded[kind] {
+                        Text(ui.sectionKindLabel(kind) + " · " + ui.currencyTotals(totals))
+                    }
+                }
+            }
+        }
+        if metrics.usesExchangeRates {
+            Text(metrics.oldestRateDate.map { ui.text("oldestRate", DisplayFormatter.timestamp($0, language: ui.language)) }
+                 ?? ui.rateDateUnknown)
+                .font(.footnote).foregroundStyle(.secondary)
+        }
+        let failed = store.feedProgress.filter { !$0.value }.keys.map(\.rawValue).sorted()
+        if !failed.isEmpty {
+            Text(ui.text("failedFeeds", failed.joined(separator: ", "))).font(.footnote)
+        }
+        if !store.pendingFeeds.isEmpty {
+            let ready = store.feedProgress.filter { $0.value && !store.pendingFeeds.contains($0.key) }
+            if !ready.isEmpty {
+                Text(ui.text("rateReady", ready.keys.map(\.rawValue).sorted().joined(separator: ", ")))
+            }
+            ProgressView(ui.text("rateProgress", store.pendingFeeds.map(\.rawValue).sorted().joined(separator: ", ")))
+        } else if metrics.hasMissingExchangeRates || metrics.usesExchangeRates || !failed.isEmpty {
+            Button(ui.refresh, systemImage: "arrow.clockwise") { Task { await store.refreshAllRates() } }
+                .buttonStyle(.borderless).disabled(!store.canEdit)
+        }
     }
 
     private func summaryMetric(_ title: String, value: Double, icon: String, color: Color) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Label(title, systemImage: icon)
                 .font(.caption.weight(.medium)).foregroundStyle(.secondary)
-            Text(money(value))
+            AdaptiveAmount(money(value))
                 .font(.system(.title3, design: .rounded, weight: .semibold))
                 .foregroundStyle(color).monospacedDigit()
-                .lineLimit(1).minimumScaleFactor(0.65)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
@@ -316,6 +376,7 @@ struct BudgetScreen: View {
                 .buttonStyle(.plain)
                 SalaryBreakdown(net: entry.amount, tax: entry.taxAmount, gross: entry.grossAmount,
                                 currency: entry.currency, language: store.language)
+                if entry.hasLegacyRounding { Text(ui.text("legacyRounding")).font(.footnote) }
                 Label(ui.salarySyncHint, systemImage: "link")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -340,8 +401,18 @@ struct BudgetScreen: View {
                 }
                 .buttonStyle(.plain)
                 if budgetID == .poland && section.kind == .income && entry.usesSalaryTax {
+                    if entry.hasLegacyRounding { Text(ui.text("legacyRounding")).font(.footnote) }
                     Button(ui.moveSalary, systemImage: "arrow.right.circle") {
-                        store.moveSalaryToBusiness(entryID: entry.id, sectionID: section.id)
+                        Task {
+                            if await store.edit({
+                                guard store.budget(for: .poland).sections.first(where: { $0.id == section.id })?
+                                    .items.contains(entry) == true else {
+                                    store.alertState = ui.changedDataAlert
+                                    return false
+                                }
+                                return store.moveSalaryToBusiness(entryID: entry.id, sectionID: section.id)
+                            }) { movedSalaryID = entry.id }
+                        }
                     }
                     .buttonStyle(.borderless)
                     .font(.subheadline)
@@ -361,7 +432,7 @@ struct BudgetScreen: View {
     }
 
     private func entryAmount(_ entry: BudgetEntry, kind: SectionKind) -> some View {
-        Text(DisplayFormatter.amountWithCurrency(entry.amount, currency: entry.currency,
+        AdaptiveAmount(DisplayFormatter.amountWithCurrency(entry.amount, currency: entry.currency,
                                                 language: store.language))
             .font(.body.weight(.semibold)).monospacedDigit()
             .foregroundStyle(kind == .income ? Color.highlightCyan : Color.primaryText)
@@ -382,7 +453,7 @@ struct BudgetScreen: View {
                     Image(systemName: "arrow.up.right").font(.caption.weight(.semibold))
                 }
                 Text(ui.salaryIncoming).font(.subheadline).foregroundStyle(.secondary)
-                Text(DisplayFormatter.amountWithCurrency(entry.amount, currency: entry.currency,
+                AdaptiveAmount(DisplayFormatter.amountWithCurrency(entry.amount, currency: entry.currency,
                                                         language: store.language))
                     .font(.system(.title, design: .rounded, weight: .semibold))
                     .foregroundStyle(Color.highlightCyan).monospacedDigit()
@@ -470,6 +541,27 @@ struct BudgetSearchRequest: Equatable, Sendable {
     let budget: BudgetModel
     let company: BudgetModel?
 
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.query == rhs.query && lhs.language == rhs.language && lhs.budget.id == rhs.budget.id
+            && lhs.budget.sections == rhs.budget.sections
+            && (lhs.company?.sections == rhs.company?.sections || lhs.linkedSections == rhs.linkedSections)
+    }
+
+    private var linkedSections: [BudgetSection] {
+        (company?.sections ?? []).compactMap { section in
+            guard section.kind == .expense else { return nil }
+            var linked = section
+            linked.items = section.items.filter(\.usesSalaryTax)
+            return linked.items.isEmpty ? nil : linked
+        }
+    }
+
+    nonisolated func debouncedMatches() async -> [Match] {
+        guard !query.isEmpty else { return [] }
+        do { try await Task.sleep(for: .milliseconds(160)) } catch { return [] }
+        return await matches()
+    }
+
     nonisolated func matches() async -> [Match] {
         guard !query.isEmpty else { return [] }
         let ui = UIStrings(language: language)
@@ -555,7 +647,7 @@ private struct BudgetSearchView: View {
             }
         }
         .task(id: request) {
-            let results = await request.matches()
+            let results = await request.debouncedMatches()
             guard !Task.isCancelled else { return }
             matches = results
             completedRequest = request

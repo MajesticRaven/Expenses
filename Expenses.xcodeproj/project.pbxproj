@@ -28,16 +28,15 @@
 		A00000000000000000000050 /* CategoryManagerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000030 /* CategoryManagerView.swift */; };
 		A00000000000000000000051 /* EntryEditorSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000031 /* EntryEditorSheet.swift */; };
 		A00000000000000000000052 /* PaydayPickerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000032 /* PaydayPickerView.swift */; };
-		A00000000000000000000053 /* FolderSyncService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000033 /* FolderSyncService.swift */; };
-		A00000000000000000000054 /* GoogleDriveBackupService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000035 /* GoogleDriveBackupService.swift */; };
 		A00000000000000000000057 /* AnnualWithdrawalEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000039 /* AnnualWithdrawalEditorView.swift */; };
 		A00000000000000000000055 /* LocalBackupService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000037 /* LocalBackupService.swift */; };
 		A00000000000000000000056 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000038 /* PrivacyInfo.xcprivacy */; };
 		A00000000000000000000079 /* Translations.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = A00000000000000000000059 /* Translations.xcstrings */; };
 		B00000000000000000000010 /* BudgetPersistenceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000001 /* BudgetPersistenceTests.swift */; };
+		C00000000000000000000010 /* ExpensesUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C00000000000000000000001 /* ExpensesUITests.swift */; };
 		B00000000000000000000011 /* BudgetStoreMigrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000002 /* BudgetStoreMigrationTests.swift */; };
 		B00000000000000000000012 /* ExchangeRateBookTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000003 /* ExchangeRateBookTests.swift */; };
-		B00000000000000000000013 /* GoogleDriveSyncDecisionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000004 /* GoogleDriveSyncDecisionTests.swift */; };
+		B00000000000000000000013 /* FileTransferTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000004 /* FileTransferTests.swift */; };
 		B00000000000000000000014 /* SettingsNormalizationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000007 /* SettingsNormalizationTests.swift */; };
 		B00000000000000000000015 /* SalaryTaxTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000008 /* SalaryTaxTests.swift */; };
 		B00000000000000000000016 /* LocalBackupServiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000009 /* LocalBackupServiceTests.swift */; };
@@ -45,6 +44,13 @@
 
 /* Begin PBXContainerItemProxy section */
 		B00000000000000000000031 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A00000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A00000000000000000000002;
+			remoteInfo = Expenses;
+		};
+		C00000000000000000000031 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = A00000000000000000000001 /* Project object */;
 			proxyType = 1;
@@ -78,17 +84,17 @@
 		A00000000000000000000030 /* CategoryManagerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CategoryManagerView.swift; sourceTree = "<group>"; };
 		A00000000000000000000031 /* EntryEditorSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EntryEditorSheet.swift; sourceTree = "<group>"; };
 		A00000000000000000000032 /* PaydayPickerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PaydayPickerView.swift; sourceTree = "<group>"; };
-		A00000000000000000000033 /* FolderSyncService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FolderSyncService.swift; sourceTree = "<group>"; };
-		A00000000000000000000035 /* GoogleDriveBackupService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GoogleDriveBackupService.swift; sourceTree = "<group>"; };
 		A00000000000000000000036 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		A00000000000000000000037 /* LocalBackupService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalBackupService.swift; sourceTree = "<group>"; };
 		A00000000000000000000039 /* AnnualWithdrawalEditorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AnnualWithdrawalEditorView.swift; sourceTree = "<group>"; };
 		A00000000000000000000038 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		B00000000000000000000001 /* BudgetPersistenceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BudgetPersistenceTests.swift; sourceTree = "<group>"; };
+		C00000000000000000000001 /* ExpensesUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExpensesUITests.swift; sourceTree = "<group>"; };
 		B00000000000000000000002 /* BudgetStoreMigrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BudgetStoreMigrationTests.swift; sourceTree = "<group>"; };
 		B00000000000000000000003 /* ExchangeRateBookTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExchangeRateBookTests.swift; sourceTree = "<group>"; };
-		B00000000000000000000004 /* GoogleDriveSyncDecisionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GoogleDriveSyncDecisionTests.swift; sourceTree = "<group>"; };
+		B00000000000000000000004 /* FileTransferTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileTransferTests.swift; sourceTree = "<group>"; };
 		B00000000000000000000005 /* ExpensesTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ExpensesTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		C00000000000000000000005 /* ExpensesUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ExpensesUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		B00000000000000000000007 /* SettingsNormalizationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsNormalizationTests.swift; sourceTree = "<group>"; };
 		B00000000000000000000008 /* SalaryTaxTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SalaryTaxTests.swift; sourceTree = "<group>"; };
 		B00000000000000000000009 /* LocalBackupServiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalBackupServiceTests.swift; sourceTree = "<group>"; };
@@ -109,6 +115,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		C00000000000000000000021 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -117,6 +130,7 @@
 			children = (
 				A00000000000000000000007 /* Expenses */,
 				B00000000000000000000006 /* ExpensesTests */,
+				C00000000000000000000006 /* ExpensesUITests */,
 				A00000000000000000000077 /* Signing.xcconfig */,
 				A00000000000000000000006 /* Products */,
 			);
@@ -127,6 +141,7 @@
 			children = (
 				A0000000000000000000000B /* Expenses.app */,
 				B00000000000000000000005 /* ExpensesTests.xctest */,
+				C00000000000000000000005 /* ExpensesUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -162,8 +177,6 @@
 			isa = PBXGroup;
 			children = (
 				A00000000000000000000022 /* BudgetPersistence.swift */,
-				A00000000000000000000033 /* FolderSyncService.swift */,
-				A00000000000000000000035 /* GoogleDriveBackupService.swift */,
 				A00000000000000000000037 /* LocalBackupService.swift */,
 				A00000000000000000000023 /* ExchangeRateBook.swift */,
 				A00000000000000000000024 /* ExchangeRateService.swift */,
@@ -236,12 +249,20 @@
 				B00000000000000000000001 /* BudgetPersistenceTests.swift */,
 				B00000000000000000000002 /* BudgetStoreMigrationTests.swift */,
 				B00000000000000000000003 /* ExchangeRateBookTests.swift */,
-				B00000000000000000000004 /* GoogleDriveSyncDecisionTests.swift */,
+				B00000000000000000000004 /* FileTransferTests.swift */,
 				B00000000000000000000007 /* SettingsNormalizationTests.swift */,
 				B00000000000000000000008 /* SalaryTaxTests.swift */,
 				B00000000000000000000009 /* LocalBackupServiceTests.swift */,
 			);
 			path = ExpensesTests;
+			sourceTree = "<group>";
+		};
+		C00000000000000000000006 /* ExpensesUITests */ = {
+			isa = PBXGroup;
+			children = (
+				C00000000000000000000001 /* ExpensesUITests.swift */,
+			);
+			path = ExpensesUITests;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -282,6 +303,24 @@
 			productReference = B00000000000000000000005 /* ExpensesTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
+		C00000000000000000000020 /* ExpensesUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = C00000000000000000000026 /* Build configuration list for PBXNativeTarget "ExpensesUITests" */;
+			buildPhases = (
+				C00000000000000000000022 /* Sources */,
+				C00000000000000000000021 /* Frameworks */,
+				C00000000000000000000023 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				C00000000000000000000030 /* PBXTargetDependency */,
+			);
+			name = ExpensesUITests;
+			productName = ExpensesUITests;
+			productReference = C00000000000000000000005 /* ExpensesUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -297,6 +336,10 @@
 						ProvisioningStyle = Automatic;
 					};
 					B00000000000000000000020 = {
+						CreatedOnToolsVersion = 16.0;
+						TestTargetID = A00000000000000000000002;
+					};
+					C00000000000000000000020 = {
 						CreatedOnToolsVersion = 16.0;
 						TestTargetID = A00000000000000000000002;
 					};
@@ -318,6 +361,7 @@
 			targets = (
 				A00000000000000000000002 /* Expenses */,
 				B00000000000000000000020 /* ExpensesTests */,
+				C00000000000000000000020 /* ExpensesUITests */,
 			);
 		};
 /* End PBXProject section */
@@ -334,6 +378,13 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 		B00000000000000000000023 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C00000000000000000000023 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -367,8 +418,6 @@
 				A00000000000000000000050 /* CategoryManagerView.swift in Sources */,
 				A00000000000000000000051 /* EntryEditorSheet.swift in Sources */,
 				A00000000000000000000052 /* PaydayPickerView.swift in Sources */,
-				A00000000000000000000053 /* FolderSyncService.swift in Sources */,
-				A00000000000000000000054 /* GoogleDriveBackupService.swift in Sources */,
 				A00000000000000000000055 /* LocalBackupService.swift in Sources */,
 				A00000000000000000000057 /* AnnualWithdrawalEditorView.swift in Sources */,
 			);
@@ -381,10 +430,18 @@
 				B00000000000000000000010 /* BudgetPersistenceTests.swift in Sources */,
 				B00000000000000000000011 /* BudgetStoreMigrationTests.swift in Sources */,
 				B00000000000000000000012 /* ExchangeRateBookTests.swift in Sources */,
-				B00000000000000000000013 /* GoogleDriveSyncDecisionTests.swift in Sources */,
+				B00000000000000000000013 /* FileTransferTests.swift in Sources */,
 				B00000000000000000000014 /* SettingsNormalizationTests.swift in Sources */,
 				B00000000000000000000015 /* SalaryTaxTests.swift in Sources */,
 				B00000000000000000000016 /* LocalBackupServiceTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C00000000000000000000022 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C00000000000000000000010 /* ExpensesUITests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -395,6 +452,11 @@
 			isa = PBXTargetDependency;
 			target = A00000000000000000000002 /* Expenses */;
 			targetProxy = B00000000000000000000031 /* PBXContainerItemProxy */;
+		};
+		C00000000000000000000030 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A00000000000000000000002 /* Expenses */;
+			targetProxy = C00000000000000000000031 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -561,6 +623,29 @@
 			};
 			name = Debug;
 		};
+		C00000000000000000000024 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 5;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.1;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(EXPENSES_BUNDLE_ID).uitests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = Expenses;
+			};
+			name = Debug;
+		};
 		B00000000000000000000025 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -582,6 +667,29 @@
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = 1;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Expenses.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Expenses";
+			};
+			name = Release;
+		};
+		C00000000000000000000025 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 5;
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.1;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(EXPENSES_BUNDLE_ID).uitests";
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_EMIT_LOC_STRINGS = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+				TEST_TARGET_NAME = Expenses;
 			};
 			name = Release;
 		};
@@ -611,6 +719,15 @@
 			buildConfigurations = (
 				B00000000000000000000024 /* Debug */,
 				B00000000000000000000025 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		C00000000000000000000026 /* Build configuration list for PBXNativeTarget "ExpensesUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				C00000000000000000000024 /* Debug */,
+				C00000000000000000000025 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

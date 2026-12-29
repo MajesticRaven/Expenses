@@ -13,6 +13,14 @@ struct EntryEditorState: Identifiable {
   var taxPercent: String
   var usesSalaryTax: Bool
 
+  var inputAmount: Double? {
+    if let original = originalEntry, currency == original.currency {
+      let value = original.grossAmount ?? original.amount
+      if amount == DisplayFormatter.editingAmount(value, language: language) { return value }
+    }
+    return DisplayFormatter.parseEditingAmount(amount, language: language)
+  }
+
   init(section: BudgetSection, entry: BudgetEntry? = nil, language: AppLanguage) {
     sectionID = section.id
     originalEntry = entry
@@ -40,7 +48,6 @@ struct EntryEditorCard: View {
     let onAction: (Action) -> Void
     private let isLegacySalary: Bool
     @State private var state: EntryEditorState
-    @State private var didChooseTaxMode = false
 
     init(budgetID: BudgetID, section: BudgetSection, initialState: EntryEditorState,
          onAction: @escaping (Action) -> Void) {
@@ -49,7 +56,6 @@ struct EntryEditorCard: View {
         self.onAction = onAction
         isLegacySalary = budgetID == .poland && initialState.usesSalaryTax
         _state = State(initialValue: initialState)
-        _didChooseTaxMode = State(initialValue: initialState.usesSalaryTax)
     }
 
     private var ui: UIStrings { UIStrings(language: store.language) }
@@ -61,7 +67,7 @@ struct EntryEditorCard: View {
         guard state.usesSalaryTax,
               let gross,
               let percent = DisplayFormatter.parseEditingAmount(state.taxPercent, language: state.language),
-              gross > 0, percent >= 0, percent < 100 else { return nil }
+              gross > 0, percent >= 0, percent < 100, percent == SalaryTaxDetails.roundedMoney(percent) else { return nil }
         let previous = state.originalEntry?.currency == state.currency ? state.originalEntry : nil
         let details = SalaryTaxDetails.calculate(grossAmount: gross, taxPercent: percent, preserving: previous)
         guard details.netAmount.isFinite, details.netAmount > 0 else { return nil }
@@ -69,7 +75,7 @@ struct EntryEditorCard: View {
     }
     private func canSave(amount: Double?, salaryDetails: SalaryTaxDetails?) -> Bool {
         let name = state.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !store.needsStorageRecovery, !name.isEmpty,
+        guard store.canEdit, !name.isEmpty,
               name.count <= BudgetContentLimits.maximumEntryNameLength,
               let amount else { return false }
         if state.usesSalaryTax { return salaryDetails != nil }
@@ -78,7 +84,7 @@ struct EntryEditorCard: View {
     }
 
     var body: some View {
-        let amount = DisplayFormatter.parseEditingAmount(state.amount, language: state.language)
+        let amount = state.inputAmount
         let salaryDetails = salaryDetails(for: amount)
         let canSave = canSave(amount: amount, salaryDetails: salaryDetails)
         NavigationStack {
@@ -86,14 +92,22 @@ struct EntryEditorCard: View {
                 Section {
                     TextField(ui.namePlaceholder, text: $state.name)
                         .textInputAutocapitalization(.sentences)
+                    let count = state.name.trimmingCharacters(in: .whitespacesAndNewlines).count
+                    Text("\(count) / \(BudgetContentLimits.maximumEntryNameLength)")
+                        .font(.caption).foregroundStyle(count > BudgetContentLimits.maximumEntryNameLength ? Color.danger : .secondary)
+                    if count == 0 { Text(ui.text("nameRequired")).font(.footnote) }
+                    if count > BudgetContentLimits.maximumEntryNameLength {
+                        Text(ui.text("entryNameTooLongMessage", String(BudgetContentLimits.maximumEntryNameLength)))
+                            .font(.footnote)
+                    }
                     if canChooseSalary {
-                        Toggle(isCompanySalary ? ui.companySalary : ui.salaryTaxCalculation, isOn: Binding(
-                            get: { state.usesSalaryTax },
-                            set: { value in
-                                state.usesSalaryTax = value
-                                didChooseTaxMode = true
-                            }
-                        ))
+                        Toggle(isCompanySalary ? ui.companySalary : ui.salaryTaxCalculation, isOn: $state.usesSalaryTax)
+                            .accessibilityIdentifier("entry.salary")
+                        if !state.usesSalaryTax && SalaryTaxPolicy.supportsTax(
+                            budgetID: budgetID, sectionKind: section.kind, entryName: state.name
+                        ) {
+                            Button(ui.text("salarySuggestion")) { state.usesSalaryTax = true }
+                        }
                     }
                     Picker(ui.currency, selection: $state.currency) {
                         ForEach(state.allowedCurrencies) { currency in
@@ -106,8 +120,24 @@ struct EntryEditorCard: View {
 
                 Section {
                     amountField(state.usesSalaryTax ? ui.grossSalary : ui.amount, text: $state.amount)
+                    if amount == nil {
+                        Text(ui.text("amountMaximum")).font(.footnote)
+                    } else if let amount, SalaryTaxDetails.roundedMoney(amount) <= 0 {
+                        Text(ui.text("nonPositiveAmountMessage")).font(.footnote)
+                    }
                     if state.usesSalaryTax {
                         amountField(ui.taxPercent, text: $state.taxPercent)
+                        if let rate = DisplayFormatter.parseEditingAmount(state.taxPercent, language: state.language),
+                           rate >= 0, rate < 100, SalaryTaxDetails.roundedMoney(rate) == rate {
+                            if let amount, amount > 0, salaryDetails == nil {
+                                Text(ui.text("zeroNet")).foregroundStyle(Color.danger)
+                            }
+                        } else {
+                            Text(ui.text("taxPrecision")).font(.footnote)
+                        }
+                        if state.originalEntry?.hasLegacyRounding == true {
+                            Text(ui.text("legacyRounding")).font(.footnote)
+                        }
                     }
                 } footer: {
                     if state.usesSalaryTax { Text(ui.salaryCalculationHint) }
@@ -153,11 +183,8 @@ struct EntryEditorCard: View {
                     Button(ui.done) { UIApplication.dismissKeyboard() }
                 }
             }
-            .onChange(of: state.name) { _, name in
-                guard isCompanySalary, state.entryID == nil, !didChooseTaxMode else { return }
-                state.usesSalaryTax = SalaryTaxPolicy.supportsTax(
-                    budgetID: budgetID, sectionKind: section.kind, entryName: name)
-            }
+            .disabled(store.isSaving)
+            .interactiveDismissDisabled(store.isSaving)
             .storeAlert(using: store)
         }
         .tint(Color.accentPurple)
