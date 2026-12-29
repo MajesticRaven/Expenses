@@ -24,6 +24,8 @@ struct ContentView: View {
                 .tag(budgetID)
             }
         }
+        .disabled(store.isSaving)
+        .overlay { if store.isSaving { ProgressView().padding().background(.regularMaterial, in: Capsule()) } }
         .tint(Color.accentPurple)
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in
             store.objectWillChange.send()

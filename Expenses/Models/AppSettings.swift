@@ -62,6 +62,7 @@ struct AppSettings: Codable, Equatable, Sendable {
     var annualWithdrawal = AnnualWithdrawal()
 
     private enum CodingKeys: String, CodingKey {
+        case version
         case language
         case theme
         case tabOrder
@@ -88,6 +89,10 @@ struct AppSettings: Codable, Equatable, Sendable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        let version = container.contains(.version) ? try container.decode(Int.self, forKey: .version) : nil
+        guard version == nil || version == 1 else {
+            throw DecodingError.dataCorruptedError(forKey: .version, in: container, debugDescription: "Unknown settings version")
+        }
         language = try container.decodeIfPresent(String.self, forKey: .language)
             .flatMap(AppLanguage.init(rawValue:)) ?? .defaultLanguage
         theme = try container.decodeIfPresent(String.self, forKey: .theme)
@@ -98,9 +103,9 @@ struct AppSettings: Codable, Equatable, Sendable {
             [String: Set<String>].self,
             forKey: .hiddenSystemBlocksByBudget
         )?.mapValues { Set($0.compactMap(DashboardSystemBlock.init(rawValue:))) } ?? [:]
-        annualWithdrawal = try container.decodeIfPresent(
-            AnnualWithdrawal.self, forKey: .annualWithdrawal
-        ) ?? AnnualWithdrawal()
+        if version != nil || container.contains(.annualWithdrawal) {
+            annualWithdrawal = try container.decode(AnnualWithdrawal.self, forKey: .annualWithdrawal)
+        }
         hiddenSectionIDsByBudget = try container.decodeIfPresent(
             [String: Set<UUID>].self,
             forKey: .hiddenSectionIDsByBudget
@@ -109,6 +114,7 @@ struct AppSettings: Codable, Equatable, Sendable {
 
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(1, forKey: .version)
         try container.encode(language, forKey: .language)
         try container.encode(theme, forKey: .theme)
         try container.encode(tabOrder, forKey: .tabOrder)

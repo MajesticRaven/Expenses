@@ -45,7 +45,9 @@ struct PaydayPickerView: View {
                 if originalDate != nil {
                     Section {
                         Button(ui.clearDate, role: .destructive) {
-                            if checkOriginalDate(), store.clearPayday(for: budgetID) { dismiss() }
+                            Task {
+                                if await store.edit({ checkOriginalDate() && store.clearPayday(for: budgetID) }) { dismiss() }
+                            }
                         }
                         .disabled(store.needsStorageRecovery)
                     }
@@ -59,7 +61,11 @@ struct PaydayPickerView: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(ui.save) {
-                        if let saveDate, checkOriginalDate(), store.updatePayday(saveDate, for: budgetID) { dismiss() }
+                        Task {
+                            if let saveDate, await store.edit({
+                                checkOriginalDate() && store.updatePayday(saveDate, for: budgetID)
+                            }) { dismiss() }
+                        }
                     }
                     .fontWeight(.semibold)
                     .disabled(!canSave)
@@ -72,6 +78,8 @@ struct PaydayPickerView: View {
                 selectedDate = max(originalDate ?? today, today)
                 didLoad = true
             }
+            .disabled(store.isSaving)
+            .interactiveDismissDisabled(store.isSaving)
             .storeAlert(using: store)
         }
         .tint(Color.accentPurple)

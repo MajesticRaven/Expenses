@@ -1,5 +1,22 @@
 import SwiftUI
 
+struct AdaptiveAmount: View {
+    let value: String
+    init(_ value: String) { self.value = value }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            Text(value).fixedSize()
+            Text(value.replacingOccurrences(of: "\u{00a0}", with: " ")
+                .replacingOccurrences(of: "\u{202f}", with: " ")
+                .replacingOccurrences(of: ",", with: ",\u{200b}"))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .monospacedDigit()
+        .accessibilityLabel(value)
+    }
+}
+
 struct AnnualWithdrawalCard: View {
     let withdrawal: AnnualWithdrawal
     let language: AppLanguage
@@ -26,10 +43,9 @@ struct AnnualWithdrawalCard: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(withdrawal.excess > 0 ? ui.annualWithdrawalExceeded : ui.annualWithdrawalRemaining)
                     .font(.subheadline).foregroundStyle(.secondary)
-                Text(money(withdrawal.excess > 0 ? withdrawal.excess : withdrawal.remaining))
+                AdaptiveAmount(money(withdrawal.excess > 0 ? withdrawal.excess : withdrawal.remaining))
                     .font(.system(.title, design: .rounded, weight: .bold))
                     .foregroundStyle(color).monospacedDigit()
-                    .lineLimit(1).minimumScaleFactor(0.6)
             }
             ProgressView(value: withdrawal.progress)
                 .tint(color)
@@ -69,7 +85,7 @@ struct AnnualWithdrawalCard: View {
     private func amount(_ title: String, value: Double) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title).font(.caption).foregroundStyle(.secondary)
-            Text(money(value)).font(.subheadline.weight(.semibold)).monospacedDigit()
+            AdaptiveAmount(money(value)).font(.subheadline.weight(.semibold)).monospacedDigit()
         }
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .combine)
@@ -130,11 +146,11 @@ struct SalaryBreakdown: View {
                 HStack {
                     Text(grossLabel)
                     Spacer(minLength: 8)
-                    Text(formatted(gross)).fontWeight(.semibold).monospacedDigit()
+                    AdaptiveAmount(formatted(gross)).fontWeight(.semibold).monospacedDigit()
                 }
                 VStack(alignment: .leading, spacing: 4) {
                     Text(grossLabel)
-                    Text(formatted(gross)).fontWeight(.semibold).monospacedDigit()
+                    AdaptiveAmount(formatted(gross)).fontWeight(.semibold).monospacedDigit()
                 }
             }
             .font(.footnote).foregroundStyle(.secondary)
@@ -149,7 +165,7 @@ struct SalaryBreakdown: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(title).font(.subheadline.weight(.medium))
                     .fixedSize(horizontal: false, vertical: true)
-                Text(formatted(amount))
+                AdaptiveAmount(formatted(amount))
                     .font(.system(.title2, design: .rounded, weight: .bold))
                     .monospacedDigit()
                     .fixedSize(horizontal: false, vertical: true)

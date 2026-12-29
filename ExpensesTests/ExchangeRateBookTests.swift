@@ -1,4 +1,5 @@
 import XCTest
+import os
 @testable import Expenses
 
 final class ExchangeRateBookTests: XCTestCase {
@@ -361,4 +362,281 @@ private final class TestRateProtocol: URLProtocol {
         client?.urlProtocolDidFinishLoading(self)
     }
     override func stopLoading() {}
+}
+
+final class RateRegressionTests: XCTestCase {
+    private let now = Date(timeIntervalSince1970: 1_700_000_000)
+
+    private func usd(_ value: Double, offset: TimeInterval) -> ExchangeQuote {
+        ExchangeQuote(title: "USD", sourceCurrency: .usd, targetCurrency: .pln,
+                      value: value, fetchedAt: now.addingTimeInterval(offset))
+    }
+
+    func testFutureQuote() throws {
+        var budgets = SeedData.defaultBudgets
+        budgets[1].exchangePanel?.quotes = [usd(4, offset: 0)]
+        budgets[2].exchangePanel?.quotes = [usd(9, offset: 86_400)]
+        budgets[1].sections[0].items = [BudgetEntry(name: "Keep me", amount: 100, currency: .usd)]
+        let envelope = AppBackupEnvelope(updatedAt: now, budgets: budgets,
+                                          settings: AppSettings(), selectedBudgetID: .poland)
+        XCTAssertTrue(LocalBackupService.hasValidContents(envelope))
+        let book = ExchangeRateBook(budgets: budgets, now: now)
+        XCTAssertEqual(book.conversionResult(for: 100, from: .usd, to: .pln), .converted(400))
+        var panel = try XCTUnwrap(budgets[2].exchangePanel)
+        XCTAssertTrue(panel.needsRefresh(at: now))
+        panel.discardFutureQuotes(at: now)
+        XCTAssertTrue(panel.quotes.isEmpty)
+    }
+
+    func testSameSecondAfterRestart() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var budgets = SeedData.defaultBudgets
+        let db = BudgetPersistence(storageURL: root.appendingPathComponent("primary"))
+        let service = LocalBackupService(directoryURL: root)
+        for offset in [0.1, 0.899, 0.9, 0.901] {
+            budgets[1].exchangePanel?.quotes = [usd(4, offset: 0.9)]
+            budgets[2].exchangePanel?.quotes = [usd(3, offset: offset)]
+            try db.saveBudgets(budgets)
+            guard case let .loaded(saved) = db.loadBudgets() else { return XCTFail("No primary") }
+            let backup = AppBackupEnvelope(updatedAt: now, budgets: budgets,
+                                           settings: AppSettings(), selectedBudgetID: .poland)
+            let imported = try service.importedEnvelope(from: service.exportData(for: backup))
+            for order in [budgets, Array(budgets.reversed()), saved, imported.budgets] {
+                let book = ExchangeRateBook(budgets: order)
+                XCTAssertEqual(book.conversionResult(for: 100, from: .usd, to: .pln),
+                               .converted(offset >= 0.9 ? 300 : 400))
+                XCTAssertEqual(book.oldestRateDate(from: .usd, to: .pln), now.addingTimeInterval(max(offset, 0.9)))
+            }
+        }
+    }
+
+    func testRateAgeBoundaryAndPartialSummaryUseOnlyActualRoute() throws {
+        var budget = SeedData.defaultBudgets[1]
+        var panel = try XCTUnwrap(budget.exchangePanel)
+        panel.provider = .businessDesk
+        panel.quotes = [
+            usd(4, offset: -900),
+            ExchangeQuote(title: "EUR", sourceCurrency: .eur, targetCurrency: .pln,
+                          value: 5, fetchedAt: now.addingTimeInterval(-850)),
+            ExchangeQuote(title: "USDC", sourceCurrency: .usdc, targetCurrency: .usd,
+                          value: 1, fetchedAt: now.addingTimeInterval(-300))
+        ]
+        XCTAssertFalse(panel.needsRefresh(at: now))
+        XCTAssertTrue(panel.needsRefresh(at: now.addingTimeInterval(1)))
+        panel.quotes[0].fetchedAt = now
+        XCTAssertTrue(panel.needsRefresh(at: now.addingTimeInterval(1)))
+        budget.sections[0].items = [BudgetEntry(name: "Pay", amount: 10, currency: .usdc),
+                                    BudgetEntry(name: "Excluded", amount: 15, currency: .uah)]
+        budget.sections[1].items = [BudgetEntry(name: "Debt", amount: 9, currency: .uah)]
+        func metrics() -> BudgetMetrics {
+            budget.exchangePanel = panel
+            return BudgetMetrics(budget: budget, linkedSalaries: [],
+                                 rates: ExchangeRateBook(budgets: [budget], now: now),
+                                 hasPayday: true, daysUntilPayday: 2)
+        }
+        let result = metrics()
+        XCTAssertEqual(result.remainder, 40)
+        XCTAssertEqual(result.excludedEntryCount, 2)
+        XCTAssertEqual(result.excluded, [.income: [.uah: 15], .expense: [.uah: 9]])
+        XCTAssertEqual(result.primaryValue, 0)
+        XCTAssertEqual(result.oldestRateDate, now.addingTimeInterval(-300))
+        panel.quotes[2].fetchedAt = nil
+        XCTAssertNil(metrics().oldestRateDate)
+        panel.quotes.append(ExchangeQuote(title: "Direct", sourceCurrency: .usdc, targetCurrency: .pln,
+                                          value: 3, fetchedAt: now.addingTimeInterval(-2_000)))
+        XCTAssertEqual(metrics().remainder, 30)
+        XCTAssertEqual(metrics().oldestRateDate, now.addingTimeInterval(-2_000))
+    }
+
+    func testCustomQuote() async throws {
+        let endpoint = try XCTUnwrap(URL(string: "https://rates.invalid/usdc"))
+        let feed = RateFeed()
+        let service = ExchangeRateService(bestChangeURL: endpoint) { try await feed.load($0) }
+        for payload in [
+            #"{"data":[1700000000,41.5]}"#, #"{"data":{"price":true}}"#,
+            #"{"data":{"price":41,"pair":"USD/UAH"}}"#, #"{"data":{"price":0}}"#,
+            #"{"data":{"price":41,"timestamp":1700000000}}"#
+        ] {
+            await feed.setUSDC(payload)
+            do {
+                _ = try await service.fetch(.configured, allowingCachedNBP: false)
+                XCTFail("Accepted \(payload)")
+            } catch let error as URLError {
+                XCTAssertEqual(error.code, .cannotParseResponse)
+            }
+        }
+        for payload in [#"{"data":{"price":"41.5"}}"#, #"{"data":{"pair":"USDC/UAH","price":41.5}}"#] {
+            await feed.setUSDC(payload)
+            let quotes = try await service.fetch(.configured, allowingCachedNBP: false)
+            XCTAssertEqual(quotes.map(\.value), [41.5])
+            XCTAssertEqual(quotes.first?.targetCurrency, .uah)
+        }
+    }
+
+    @MainActor
+    func testQuoteFreeImportPreservesCacheShowsProgressAndMergesConcurrentEdit() async throws {
+        let domain = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(domain)
+        defer {
+            defaults.removePersistentDomain(forName: domain)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let storage = BudgetPersistence(storageURL: root.appendingPathComponent("ledger"))
+        var budgets = SeedData.defaultBudgets
+        let cached = ExchangeQuote(title: "USDC", sourceCurrency: .usdc, targetCurrency: .uah,
+                                   value: 41.5, fetchedAt: now)
+        budgets[2].exchangePanel?.quotes = [cached]
+        try storage.saveBudgets(budgets)
+        let (responses, continuation) = AsyncStream<Data>.makeStream()
+        defer { continuation.finish() }
+        let endpoint = try XCTUnwrap(URL(string: "https://rates.invalid/usdc"))
+        let feed = RateFeed(nbp: #"[{"rates":[{"code":"EUR","mid":4.3},{"code":"USD","mid":4}]}]"#)
+        let service = ExchangeRateService(bestChangeURL: endpoint) { url in
+            if url == endpoint {
+                for await data in responses { return data }
+                throw URLError(.cancelled)
+            }
+            return try await feed.load(url)
+        }
+        let store = await BudgetStore.open(persistence: storage, exchangeRateService: service,
+            localBackupService: LocalBackupService(directoryURL: root.appendingPathComponent("Backups")),
+            userDefaults: defaults)
+        budgets[2].exchangePanel?.quotes = []
+        store.restoreImportedBackup(AppBackupEnvelope(updatedAt: now, budgets: budgets,
+                                                     settings: AppSettings(), selectedBudgetID: .business))
+        for _ in 0..<300 where store.feedProgress[.nbp] != true {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(store.selectedBudgetID, .business)
+        XCTAssertEqual(store.feedProgress[.nbp], true)
+        XCTAssertTrue(store.pendingFeeds.contains(.configured))
+        XCTAssertEqual(store.budget(for: .business).exchangePanel?.quotes, [cached])
+        let section = store.budget(for: .poland).sections[0]
+        let accepted = await store.edit {
+            store.upsertEntry(budgetID: .poland, sectionID: section.id, entryID: nil,
+                              name: "After import", amount: 3, currency: .usd)
+        }
+        XCTAssertTrue(accepted)
+        continuation.yield(Data(#"{"data":[1700000000,41.5]}"#.utf8))
+        for _ in 0..<300 where !store.refreshingBudgets.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(store.feedProgress[.configured], false)
+        XCTAssertTrue(store.pendingFeeds.isEmpty)
+        XCTAssertEqual(store.metrics(for: .poland).totalIncome, 12)
+        XCTAssertTrue(store.budget(for: .business).exchangePanel?.quotes.contains(cached) == true)
+        guard case let .loaded(saved) = storage.loadBudgets() else { return XCTFail("Missing ledger") }
+        XCTAssertEqual(saved, store.budgets)
+    }
+}
+
+extension RateRegressionTests {
+    func testFreshnessAndFutureCutoffsUseActualConversionAndDisplayedQuotes() throws {
+        for offset in [-0.001, 0, 0.001] {
+            var budgets = SeedData.defaultBudgets
+            budgets[1].exchangePanel?.quotes = [usd(3, offset: -2)]
+            budgets[2].exchangePanel?.quotes = [usd(4, offset: offset)]
+            let book = ExchangeRateBook(budgets: budgets, now: now)
+            let panel = try XCTUnwrap(budgets[1].exchangePanel)
+            XCTAssertEqual(book.conversionResult(for: 10, from: .usd, to: .pln), .converted(offset > 0 ? 30 : 40))
+            XCTAssertEqual(book.appliedPanel(panel).quotes.first?.value, offset > 0 ? 3 : 4)
+            for bank in [false, true] {
+                let quotes = [
+                    usd(4, offset: bank ? -900 : -1),
+                    ExchangeQuote(title: "EUR", sourceCurrency: .eur, targetCurrency: .pln,
+                                  value: 5, fetchedAt: now.addingTimeInterval(-1)),
+                    ExchangeQuote(title: "USDC", sourceCurrency: .usdc, targetCurrency: .usd, value: 1,
+                                  fetchedAt: now.addingTimeInterval(bank ? -1 : -300))
+                ]
+                let panel = ExchangePanel(title: "Rates", provider: .businessDesk, quotes: quotes)
+                let instant = now.addingTimeInterval(offset)
+                XCTAssertEqual(panel.needsRefresh(at: instant), offset > 0)
+                budgets[2].exchangePanel = panel
+                let rates = ExchangeRateBook(budgets: [budgets[2]], now: instant)
+                XCTAssertEqual(rates.conversionResult(for: 10, from: .usdc, to: .pln), .converted(40))
+                XCTAssertEqual(rates.oldestRateDate(from: .usdc, to: .pln), now.addingTimeInterval(bank ? -900 : -300))
+            }
+        }
+    }
+
+    @MainActor
+    func testSingleAllAndStaleRefreshRetryFeedAndLedgerFailures() async throws {
+        for kind in ["single", "all", "stale"] {
+            let domain = UUID().uuidString
+            let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(domain)
+            defer {
+                defaults.removePersistentDomain(forName: domain)
+                try? FileManager.default.removeItem(at: root)
+            }
+            let path = root.appendingPathComponent("ledger")
+            let storage = BudgetPersistence(storageURL: path)
+            var budgets = SeedData.defaultBudgets
+            budgets[1].exchangePanel?.quotes = [usd(3, offset: -1)]
+            budgets[1].sections[0].items = [BudgetEntry(name: "Pay", amount: 10, currency: .usd)]
+            try storage.saveBudgets(budgets)
+            let directory = root.appendingPathComponent("Backups")
+            let backups = LocalBackupService(directoryURL: directory)
+            let latest = directory.appendingPathComponent("latest.expenses-backup.json")
+            let blocked = OSAllocatedUnfairLock(initialState: true)
+            let feed = RateFeed(nbp: #"[{"rates":[{"code":"EUR","mid":4.3},{"code":"USD","mid":4}]}]"#,
+                                nbu: #"[{"cc":"USD","rate":42},{"cc":"EUR","rate":45},{"cc":"PLN","rate":10}]"#,
+                                usdc: #"{"error":[],"result":{"USDCUSD":{"c":["1","200"]}}}"#)
+            let service = ExchangeRateService(bestChangeURL: nil) { url in
+                if blocked.withLock({ $0 }) { throw URLError(.timedOut) }
+                return try await feed.load(url)
+            }
+            let store = await BudgetStore.open(persistence: storage, exchangeRateService: service,
+                                                localBackupService: backups, userDefaults: defaults)
+            await store.flushPendingBackup()
+            let before = try StoreObservation(store, defaults, path)
+            let bytes = try Data(contentsOf: latest)
+            XCTAssertEqual(store.metrics(for: .poland).totalIncome, 30)
+            let expected: [ExchangeRateService.Feed] = kind == "single" ? [.nbp] : [.nbp, .nbu, .kraken]
+            func refresh() async {
+                store.alertState = nil
+                switch kind {
+                case "single": await store.refreshRates(for: .poland)
+                case "all": await store.refreshAllRates()
+                default: await store.refreshStaleRates()
+                }
+                XCTAssertTrue(store.pendingFeeds.isEmpty)
+                XCTAssertTrue(store.refreshingBudgets.isEmpty)
+            }
+            await refresh()
+            XCTAssertEqual(store.feedProgress, Dictionary(uniqueKeysWithValues: expected.map { ($0, false) }))
+            if kind == "stale" { XCTAssertNil(store.alertState) }
+            else {
+                let ui = UIStrings(language: store.language)
+                XCTAssertEqual(store.alertState?.title, ui.text("partialRateRefreshTitle"))
+                XCTAssertEqual(store.alertState?.message, ui.text("failedFeeds", kind == "single" ? "NBP" : "NBP, NBU, USDC/USD"))
+            }
+            XCTAssertEqual(try StoreObservation(store, defaults, path), before)
+            XCTAssertEqual(try Data(contentsOf: latest), bytes)
+            blocked.withLock { $0 = false }
+            try setWritable(root, false)
+            await refresh()
+            try setWritable(root, true)
+            checkAlert(store, "saveFailedTitle", "fileNoPermission")
+            XCTAssertEqual(store.feedProgress, Dictionary(uniqueKeysWithValues: expected.map { ($0, true) }))
+            XCTAssertEqual(try StoreObservation(store, defaults, path), before)
+            XCTAssertEqual(try Data(contentsOf: latest), bytes)
+            await refresh()
+            XCTAssertNil(store.alertState)
+            XCTAssertEqual(store.metrics(for: .poland).totalIncome, 40)
+            XCTAssertEqual(store.contentRevision, before.revision)
+            XCTAssertEqual(defaults.double(forKey: "cloudSyncLastLocalChangeAt"), before.changedAt)
+            if kind != "single" {
+                XCTAssertEqual(store.budget(for: .ukraine).exchangePanel?.quotes.map(\.value), [42, 45, 10])
+                XCTAssertEqual(store.budget(for: .business).exchangePanel?.quotes.map(\.value), [4, 4.3, 1])
+            }
+            await store.flushPendingBackup()
+            let saved = try await backups.loadLatestAvailableBackupAsync()
+            XCTAssertEqual(saved.budgets, store.budgets)
+            XCTAssertTrue(try backups.availableSnapshots().isEmpty)
+            let reopened = await BudgetStore.open(persistence: storage, localBackupService: backups, userDefaults: defaults)
+            XCTAssertEqual(reopened.metrics(for: .poland).totalIncome, 40)
+            XCTAssertEqual(reopened.budgets, store.budgets)
+        }
+    }
 }

@@ -60,7 +60,7 @@ struct AnnualWithdrawalEditorView: View {
                 }
             } else {
                 Section {
-                    Text(ui.annualWithdrawalInvalid).font(.footnote).foregroundStyle(.secondary)
+                    Text(ui.annualWithdrawalInvalid + " " + ui.text("amountMaximum")).font(.footnote).foregroundStyle(.secondary)
                 }
             }
         }
@@ -81,7 +81,7 @@ struct AnnualWithdrawalEditorView: View {
                     if store.updateAnnualWithdrawal(withdrawal) { dismiss() }
                 }
                 .fontWeight(.semibold)
-                .disabled(withdrawal == nil || store.needsStorageRecovery)
+                .disabled(withdrawal == nil || !store.canEdit)
             }
             ToolbarItemGroup(placement: .keyboard) {
                 Spacer()

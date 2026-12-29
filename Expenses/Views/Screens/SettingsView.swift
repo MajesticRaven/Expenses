@@ -3,64 +3,60 @@ import UniformTypeIdentifiers
 
 struct SettingsView: View {
   private enum ConfirmationAction {
-    case restoreLocalBackup(LocalBackupSnapshot?, revision: UInt64)
+    case restoreLocalBackup(LocalBackupService.RestoreSource, revision: UInt64)
+    case recoverSettings(AppBackupEnvelope, revision: UInt64)
     case importBackupFile(AppBackupEnvelope, fileName: String, revision: UInt64)
     case resetSettings
-    case useFolderBackup(BudgetStore.FolderConflict)
-    case keepLocalInFolder(BudgetStore.FolderConflict)
 
     func title(using ui: UIStrings) -> String {
       switch self {
-      case .restoreLocalBackup:
+      case .restoreLocalBackup, .recoverSettings:
         return ui.localBackupRestoreConfirmationTitle
       case .importBackupFile:
         return ui.localBackupImportConfirmationTitle
       case .resetSettings:
         return ui.resetSettingsConfirmationTitle
-      case .useFolderBackup:
-        return ui.folderSyncUseFolderConfirmationTitle
-      case .keepLocalInFolder:
-        return ui.folderSyncKeepLocalConfirmationTitle
       }
     }
 
     func message(using ui: UIStrings, recoveryNotice: String?) -> String {
       switch self {
-      case .restoreLocalBackup(let snapshot, _):
-        let description = snapshot.map {
-          ui.localBackupSnapshotLabel($0.label) + " · " + DisplayFormatter.timestamp($0.createdAt, language: ui.language)
-        }
-        return [ui.localBackupRestoreMessage(snapshot: description), recoveryNotice].compactMap { $0 }.joined(separator: " ")
-      case .importBackupFile(_, let fileName, _):
-        return [ui.localBackupImportMessage(fileName: fileName), recoveryNotice].compactMap { $0 }.joined(separator: " ")
+      case .restoreLocalBackup(let source, _):
+        let date = DisplayFormatter.timestamp(source.envelope.createdAt, language: ui.language)
+        let description = (source.snapshotID ?? ui.text("backupAutomaticFile")) + " · " + date
+        return [ui.localBackupRestoreMessage(snapshot: description), ui.summary(source.envelope), recoveryNotice]
+          .compactMap { $0 }.joined(separator: "\n")
+      case .recoverSettings(let backup, _):
+        return ui.restoreOnlySettings + "\n" + ui.summary(backup)
+      case .importBackupFile(let backup, let fileName, _):
+        let omitted = backup.omittedBudgetIDs
+        let tabs = omitted.map { ui.budgetTabTitle(for: $0) }.joined(separator: ", ")
+        let captured = DisplayFormatter.timestamp(backup.createdAt, language: ui.language)
+        return [
+          ui.localBackupImportMessage(fileName: fileName),
+          ui.text("fileCaptured", captured),
+          ui.summary(backup, includeWithdrawal: !omitted.contains(.business)),
+          omitted.isEmpty ? nil : ui.text("keepTabs", tabs),
+          omitted.contains(.business) ? ui.text("keepWithdrawal") : nil,
+          ui.text("keepRates"), recoveryNotice
+        ].compactMap { $0 }.joined(separator: "\n")
       case .resetSettings:
         return ui.resetSettingsConfirmationMessage
-      case .useFolderBackup:
-        return ui.folderSyncUseFolderConfirmationMessage
-      case .keepLocalInFolder:
-        return ui.folderSyncKeepLocalConfirmationMessage
       }
     }
 
     func confirmationLabel(using ui: UIStrings) -> String {
       switch self {
+      case .recoverSettings:
+        return ui.restoreOnlySettings
       case .restoreLocalBackup:
         return ui.localBackupRestore
       case .importBackupFile:
         return ui.localBackupImport
       case .resetSettings:
         return ui.resetSettings
-      case .useFolderBackup:
-        return ui.folderSyncUseFolder
-      case .keepLocalInFolder:
-        return ui.folderSyncKeepLocal
       }
     }
-
-  }
-
-  private enum PickerPurpose {
-    case backup, syncFolder
   }
 
   private enum BackupFileJob: Equatable {
@@ -76,7 +72,8 @@ struct SettingsView: View {
   @State private var exportDocument: BackupFileDocument?
   @State private var isExportingBackup = false
   @State private var isPickingFile = false
-  @State private var pickerPurpose = PickerPurpose.backup
+  @State private var historyExpanded = false
+  @State private var readingPreview = false
   @State private var fileJob: BackupFileJob?
 
   init(initialBudgetID: BudgetID) {
@@ -132,7 +129,8 @@ struct SettingsView: View {
           Section {
             if store.needsSettingsRecovery {
               Label(ui.settingsRecoveryMessage, systemImage: "exclamationmark.triangle")
-              Button(ui.restoreOnlySettings) { store.restoreSettingsFromLatestBackup() }
+              Text(ui.text("unknownWithdrawal"))
+              Button(ui.restoreOnlySettings) { preview(nil, settingsOnly: true) }
                 .disabled(!hasLocalBackups)
               Button(ui.resetSettings, role: .destructive) { confirmationAction = .resetSettings }
             } else {
@@ -140,6 +138,7 @@ struct SettingsView: View {
             }
           }
         }
+        fileTransferSection
         Section {
           Picker(ui.languageTitle, selection: languageBinding) {
             Text(ui.english).tag(AppLanguage.english)
@@ -160,10 +159,11 @@ struct SettingsView: View {
           .moveDisabled(store.needsStorageRecovery)
         }
 
-        visibleBlocksSection.disabled(store.needsStorageRecovery)
-        annualWithdrawalSection.disabled(store.needsStorageRecovery)
+        if !store.needsStorageRecovery {
+          visibleBlocksSection
+          annualWithdrawalSection
+        }
         localBackupSection
-        folderSyncSection
 
         Section {
           LabeledContent(ui.appVersion) {
@@ -171,7 +171,7 @@ struct SettingsView: View {
           }
         }
       }
-      .disabled(fileJob != nil)
+      .disabled(fileJob != nil || readingPreview || store.isSaving)
       .environment(\.editMode, .constant(.active))
       .navigationTitle(ui.settings)
       .navigationBarTitleDisplayMode(.inline)
@@ -181,7 +181,7 @@ struct SettingsView: View {
         }
       }
       .onAppear {
-        store.setBackupMetadataVisible(true)
+        store.setBackupMetadataVisible(true, includeDetails: historyExpanded)
       }
       .onDisappear {
         store.setBackupMetadataVisible(false)
@@ -213,8 +213,7 @@ struct SettingsView: View {
       }
       .fileImporter(
         isPresented: $isPickingFile,
-        allowedContentTypes: pickerPurpose == .syncFolder ? [.folder] : [.json],
-        allowsMultipleSelection: false,
+        allowedContentTypes: [.json],
         onCompletion: handleFileSelection
       )
     }
@@ -253,34 +252,51 @@ struct SettingsView: View {
 
   private var localBackupSection: some View {
     Section {
-      LabeledContent(ui.localBackupLastBackup) {
-        Text(store.lastLocalBackupAt.map {
-          DisplayFormatter.timestamp($0, language: ui.language)
-        } ?? ui.localBackupNoBackupYet)
+      switch store.historyStatus {
+      case .loading: ProgressView(ui.text("historyLoading"))
+      case .empty: Text(ui.text("historyEmpty"))
+      case .ready: EmptyView()
+      case .partial, .unavailable:
+        Text(ui.text(store.historyStatus == .partial ? "historyPartial" : "historyUnavailable"))
+        Button(ui.text("retry")) { store.refreshLocalBackupMetadata() }
+      }
+      if let date = store.lastLocalBackupAt {
+        LabeledContent(ui.localBackupLastBackup, value: DisplayFormatter.timestamp(date, language: ui.language))
+      }
+      if store.hasPendingBackup {
+        Button(ui.text(store.hasPendingHistoryCleanup ? "backupCleanupRetry" : "backupPending")) {
+          Task { await store.flushPendingBackup() }
+        }
       }
       Button(ui.localBackupCreate, systemImage: "externaldrive.badge.plus", action: store.createLocalBackup)
         .disabled(store.needsStorageRecovery)
       Button(ui.localBackupRestore, systemImage: "arrow.counterclockwise") {
-        confirmationAction = .restoreLocalBackup(nil, revision: store.contentRevision)
+        preview(nil)
       }
       .disabled(!hasLocalBackups)
-      Button(ui.localBackupExport, systemImage: "square.and.arrow.up") { fileJob = .prepareExport }
-        .disabled(store.needsStorageRecovery)
-      Button(ui.localBackupImport, systemImage: "square.and.arrow.down") { showPicker(.backup) }
-      if fileJob != nil { ProgressView() }
+      if readingPreview { ProgressView() }
       if !store.localBackupSnapshots.isEmpty {
-        DisclosureGroup(ui.localBackupHistory(store.localBackupSnapshots.count)) {
+        DisclosureGroup(ui.localBackupHistory(store.localBackupSnapshots.count), isExpanded: $historyExpanded) {
           ForEach(store.localBackupSnapshots) { snapshot in
             Button {
-              confirmationAction = .restoreLocalBackup(snapshot, revision: store.contentRevision)
+              preview(snapshot.id)
             } label: {
               VStack(alignment: .leading, spacing: 4) {
-                Text(DisplayFormatter.timestamp(snapshot.createdAt, language: ui.language))
+                if let archived = snapshot.archivedAt, let count = snapshot.entryCount {
+                  Text(ui.text("historyContent", DisplayFormatter.timestamp(snapshot.createdAt, language: ui.language),
+                               String(count)))
+                  Text(ui.text("historyArchive", DisplayFormatter.timestamp(archived, language: ui.language)))
+                } else {
+                  Text(DisplayFormatter.timestamp(snapshot.createdAt, language: ui.language))
+                }
                 Text(ui.localBackupSnapshotLabel(snapshot.label))
                   .font(.caption).foregroundStyle(.secondary)
               }
             }
           }
+        }
+        .onChange(of: historyExpanded) { _, value in
+          store.setBackupMetadataVisible(true, includeDetails: value)
         }
       }
     } header: {
@@ -308,88 +324,46 @@ struct SettingsView: View {
     }
   }
 
-  private var folderSyncSection: some View {
+  private var fileTransferSection: some View {
     Section {
-      if let folderName = store.selectedSyncFolderName {
-        LabeledContent(ui.folderSyncFolder, value: folderName)
-      } else {
-        Text(ui.folderSyncChooseHint).foregroundStyle(.secondary)
-      }
-      if store.isFolderSyncing {
-        HStack {
-          Text(ui.folderSyncing)
-          Spacer()
-          ProgressView()
-        }
-      }
-      if store.selectedSyncFolderName == nil {
-        if let problem = store.folderSyncProblem {
-          Label(problem, systemImage: "exclamationmark.triangle")
-            .foregroundStyle(.secondary)
-        }
-        Button(ui.folderSyncChooseFolder, systemImage: "folder.badge.plus") {
-          showPicker(.syncFolder)
-        }
+      Button(ui.localBackupExport, systemImage: "square.and.arrow.up") { fileJob = .prepareExport }
         .disabled(store.needsStorageRecovery)
-      } else if let conflict = store.folderConflict {
-        Label(ui.folderSyncConflict, systemImage: "exclamationmark.triangle")
-        Button(ui.folderSyncUseFolder) { confirmationAction = .useFolderBackup(conflict) }
-          .disabled(store.isFolderSyncing || store.needsStorageRecovery)
-        Button(ui.folderSyncKeepLocal) { confirmationAction = .keepLocalInFolder(conflict) }
-          .disabled(store.isFolderSyncing || store.needsStorageRecovery)
-      } else if let problem = store.folderSyncProblem {
-        Label(problem, systemImage: "exclamationmark.triangle")
-          .foregroundStyle(.secondary)
-      } else {
-        LabeledContent(ui.folderSyncLastSync) {
-          Text(store.lastFolderSyncAt.map {
-            DisplayFormatter.timestamp($0, language: ui.language)
-          } ?? ui.folderSyncNotSyncedYet)
-        }
-      }
-      if store.selectedSyncFolderName != nil {
-        Button(ui.folderSyncNow, systemImage: "arrow.triangle.2.circlepath") {
-          Task { await store.retryFolderSync() }
-        }
-        .disabled(store.isFolderSyncing || store.hasFolderSyncConflict || store.needsStorageRecovery)
-        Button(ui.folderSyncChangeFolder, systemImage: "folder") {
-          showPicker(.syncFolder)
-        }
-        .disabled(store.needsStorageRecovery)
-        Button(ui.folderSyncDisconnect, role: .destructive) {
-          Task { await store.disconnectSyncFolder() }
-        }
-      }
+      Button(ui.localBackupImport, systemImage: "square.and.arrow.down") { isPickingFile = true }
+      if fileJob != nil { ProgressView() }
     } header: {
-      Text(ui.folderSync)
+      Text(ui.text("fileTransfer"))
     } footer: {
-      Text(ui.folderSyncSubtitle)
+      Text(ui.text("fileTransferHint"))
+    }
+  }
+
+  private func preview(_ id: String?, settingsOnly: Bool = false) {
+    let revision = store.contentRevision
+    readingPreview = true
+    Task {
+      defer { readingPreview = false }
+      guard let source = await store.previewLocalBackup(snapshotID: id) else { return }
+      confirmationAction = settingsOnly ? .recoverSettings(source.envelope, revision: revision)
+        : .restoreLocalBackup(source, revision: revision)
     }
   }
 
   private func performConfirmation(_ action: ConfirmationAction) {
     confirmationAction = nil
     switch action {
-    case .restoreLocalBackup(let snapshot, let revision):
-      store.restoreLocalBackup(snapshotID: snapshot?.id, expectedRevision: revision)
+    case .restoreLocalBackup(let source, let revision):
+      store.restoreLocalBackup(snapshotID: source.snapshotID, expectedRevision: revision, confirmed: source)
+    case .recoverSettings(let backup, let revision):
+      Task { await store.restoreSettings(backup.settings, revision: revision) }
     case .importBackupFile(let backup, _, let revision):
       store.restoreImportedBackup(backup, expectedRevision: revision)
     case .resetSettings:
-      store.resetUnreadableSettings()
-    case let .useFolderBackup(conflict):
-      Task { await store.useFolderBackup(confirmedConflict: conflict) }
-    case let .keepLocalInFolder(conflict):
-      Task { await store.keepLocalDataInFolder(confirmedConflict: conflict) }
+      Task { await store.restoreSettings(AppSettings()) }
     }
   }
 
   private var backupExportFileName: String {
     "Expenses-\(Self.fileNameDateFormatter.string(from: Date()))"
-  }
-
-  private func showPicker(_ purpose: PickerPurpose) {
-    pickerPurpose = purpose
-    isPickingFile = true
   }
 
   private func prepareBackupFile() async {
@@ -422,20 +396,14 @@ struct SettingsView: View {
     }
   }
 
-  private func handleFileSelection(_ result: Result<[URL], Error>) {
+  private func handleFileSelection(_ result: Result<URL, Error>) {
     switch result {
-    case .success(let urls):
-      guard let url = urls.first else { return }
-      switch pickerPurpose {
-      case .backup:
-        fileJob = .readImport(url, revision: store.contentRevision)
-      case .syncFolder:
-        Task { await store.selectSyncFolder(url) }
-      }
+    case .success(let url):
+      fileJob = .readImport(url, revision: store.contentRevision)
     case .failure(let error):
       guard !Self.isUserCancellation(error) else { return }
       store.alertState = AppAlertState(
-        title: pickerPurpose == .backup ? ui.localBackupImportFailedTitle : ui.folderSync,
+        title: ui.localBackupImportFailedTitle,
         message: ui.errorDescription(error)
       )
     }
@@ -448,7 +416,7 @@ struct SettingsView: View {
   private static let fileNameDateFormatter: DateFormatter = {
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.dateFormat = "yyyy-MM-dd-HHmm"
+    formatter.dateFormat = "yyyy-MM-dd-HHmmss"
     return formatter
   }()
 }

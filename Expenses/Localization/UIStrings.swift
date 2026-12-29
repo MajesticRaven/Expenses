@@ -20,6 +20,53 @@ struct UIStrings {
         return arguments.isEmpty ? format : String(format: format, locale: language.locale, arguments: arguments)
     }
 
+    func currencyTotals(_ amounts: [CurrencyCode: Decimal]) -> String {
+        CurrencyCode.allCases.compactMap { currency in
+            amounts[currency].map { DisplayFormatter.amount(SalaryTaxDetails.double(SalaryTaxDetails.rounded($0)),
+                                                           language: language) + " " + currency.rawValue }
+        }.joined(separator: ", ")
+    }
+
+    func linkedDeletion(_ entries: [BudgetEntry], in budget: BudgetID) -> String {
+        guard budget == .business else { return "" }
+        let salaries = entries.filter(\.usesSalaryTax)
+        guard !salaries.isEmpty else { return "" }
+        let totals = salaries.reduce(into: [CurrencyCode: Decimal]()) { result, entry in
+            result[entry.currency, default: 0] += SalaryTaxDetails.decimal(entry.amount) ?? 0
+        }
+        return "\n" + text("linkedDeletion", String(salaries.count), currencyTotals(totals))
+    }
+
+    func summary(_ backup: AppBackupEnvelope, includeWithdrawal: Bool = true) -> String {
+        let date = backup.updatedAt == .distantPast ? "—" : DisplayFormatter.timestamp(backup.updatedAt, language: language)
+        var lines = [text("recordSummary", date, String(backup.entryCount))]
+        var fractional = false
+        var legacy = false
+        for budget in backup.budgets {
+            var amounts: [SectionKind: [CurrencyCode: Decimal]] = [:]
+            for section in budget.sections {
+                for entry in section.items {
+                    let amount = entry.budgetAmount(in: budget.id, kind: section.kind)
+                    fractional = fractional || amount != SalaryTaxDetails.roundedMoney(amount)
+                    legacy = legacy || entry.hasLegacyRounding
+                    amounts[section.kind, default: [:]][entry.currency, default: 0] += SalaryTaxDetails.decimal(amount) ?? 0
+                }
+            }
+            let totals = SectionKind.allCases.compactMap { kind in
+                amounts[kind].map { sectionKindLabel(kind) + " " + currencyTotals($0) }
+            }
+            lines.append(([budgetTabTitle(for: budget.id)] + totals).joined(separator: " · "))
+        }
+        if includeWithdrawal {
+            let withdrawal = backup.settings.annualWithdrawal
+            lines.append(annualWithdrawalTotal + " " + DisplayFormatter.amount(withdrawal.withdrawn, language: language)
+                         + " / " + DisplayFormatter.amount(withdrawal.limit, language: language) + " PLN")
+        }
+        if fractional { lines.append(text("fractionalImport")) }
+        if legacy { lines.append(text("legacyRounding")) }
+        return lines.joined(separator: "\n")
+    }
+
     var annualWithdrawalTitle: String { text("annualWithdrawalTitle") }
     var annualWithdrawalSettings: String { text("annualWithdrawalSettings") }
     var annualWithdrawalRemaining: String { text("annualWithdrawalRemaining") }
@@ -136,19 +183,19 @@ struct UIStrings {
     }
     func errorDescription(_ error: Error) -> String {
         switch error {
+        case let failure as LocalBackupService.HistoryCleanupError:
+            return errorDescription(failure.underlyingError)
         case let error as LocalBackupService.BackupError:
             return localBackupErrorDescription(error)
-        case let error as FolderSyncService.SyncError:
-            return folderSyncErrorDescription(error)
-        case let error as GoogleDriveBackupService.ServiceError:
-            return driveErrorDescription(error)
         case let failure as BudgetPersistence.PersistenceFailure:
             guard let url = failure.url else { return errorDescription(failure.underlyingError) }
             if let backup = failure.backupURL {
                 return text("storageLoadWithRecovery", url.lastPathComponent, backup.lastPathComponent)
             }
             return text("storageLoadWithoutRecovery", url.lastPathComponent, errorDescription(failure.underlyingError))
-        case is BudgetPersistence.StorageError:
+        case BudgetPersistence.StorageError.localChanged:
+            return text("localChanged")
+        case BudgetPersistence.StorageError.storageUnavailable:
             return text("storageUnavailable")
         case is DecodingError:
             return text("backupInvalidContents")
@@ -170,36 +217,6 @@ struct UIStrings {
             break
         }
         return text("unexpectedError", String((error as NSError).code))
-    }
-
-    func folderSyncErrorDescription(_ error: FolderSyncService.SyncError) -> String {
-        switch error {
-        case .noFolder: return text("syncNoFolder")
-        case .folderUnavailable: return text("syncFolderUnavailable")
-        case .missingBackup: return text("syncMissingBackup")
-        case .invalidBackup: return text("syncInvalidBackup")
-        case .conflict: return text("syncFileChanged")
-        case .conflictingFiles: return text("syncConflictingFiles")
-        case .localChanged: return text("syncLocalChanged")
-        case .sessionChanged: return text("syncSessionChanged")
-        }
-    }
-
-    func driveErrorDescription(_ error: GoogleDriveBackupService.ServiceError) -> String {
-        switch error {
-        case .notConfigured: return googleDriveSetupRequired
-        case .authenticationUnavailable: return text("driveAuthenticationUnavailable")
-        case .authorizationCancelled: return text("driveAuthorizationCancelled")
-        case .authorizationFailed: return text("driveAuthorizationFailed")
-        case .invalidAuthorizationResponse: return text("driveInvalidAuthorization")
-        case .tokenExchangeFailed: return text("driveTokenExchangeFailed")
-        case .notSignedIn: return googleDriveNotConnected
-        case .backupTooLarge: return text("driveBackupTooLarge")
-        case .backupChanged: return text("driveBackupChanged")
-        case let .unsupportedBackupVersion(version): return text("driveBackupUnsupported", String(version))
-        case .invalidBackupContents: return text("driveBackupInvalid")
-        case let .invalidServerResponse(statusCode, _): return text("driveServerError", String(statusCode))
-        }
     }
 
     var categories: String { text("categories") }
@@ -291,42 +308,6 @@ struct UIStrings {
     var localBackupExportedMessage: String { text("localBackupExportedMessage") }
     var localBackupExportFailedTitle: String { text("localBackupExportFailedTitle") }
     var localBackupImportFailedTitle: String { text("localBackupImportFailedTitle") }
-    var folderSync: String { text("folderSync") }
-    var folderSyncSubtitle: String { text("folderSyncSubtitle") }
-    var folderSyncFolder: String { text("folderSyncFolder") }
-    var folderSyncChooseHint: String { text("folderSyncChooseHint") }
-    var folderSyncChooseFolder: String { text("folderSyncChooseFolder") }
-    var folderSyncChangeFolder: String { text("folderSyncChangeFolder") }
-    var folderSyncDisconnect: String { text("folderSyncDisconnect") }
-    var folderSyncing: String { text("folderSyncing") }
-    var folderSyncLastSync: String { text("folderSyncLastSync") }
-    var folderSyncNotSyncedYet: String { text("folderSyncNotSyncedYet") }
-    var folderSyncNow: String { text("folderSyncNow") }
-    var folderSyncConflict: String { text("folderSyncConflict") }
-    var folderSyncUseFolder: String { text("folderSyncUseFolder") }
-    var folderSyncKeepLocal: String { text("folderSyncKeepLocal") }
-    var folderSyncUseFolderConfirmationTitle: String { text("folderSyncUseFolderConfirmationTitle") }
-    var folderSyncUseFolderConfirmationMessage: String { text("folderSyncUseFolderConfirmationMessage") }
-    var folderSyncKeepLocalConfirmationTitle: String { text("folderSyncKeepLocalConfirmationTitle") }
-    var folderSyncKeepLocalConfirmationMessage: String { text("folderSyncKeepLocalConfirmationMessage") }
-    var googleDriveBackup: String { text("googleDriveBackup") }
-    var googleDriveBackupSubtitle: String { text("googleDriveBackupSubtitle") }
-    var googleDriveConnect: String { text("googleDriveConnect") }
-    var googleDriveDisconnect: String { text("googleDriveDisconnect") }
-    var googleDriveConnected: String { text("googleDriveConnected") }
-    var googleDriveNotConnected: String { text("googleDriveNotConnected") }
-    var googleDriveBackupNow: String { text("googleDriveBackupNow") }
-    var googleDriveRestore: String { text("googleDriveRestore") }
-    var googleDriveLastBackup: String { text("googleDriveLastBackup") }
-    var googleDriveNoBackupYet: String { text("googleDriveNoBackupYet") }
-    var googleDriveAutoBackupHint: String { text("googleDriveAutoBackupHint") }
-    var googleDriveSetupRequired: String { text("googleDriveSetupRequired") }
-    var googleDriveSyncingNow: String { text("googleDriveSyncingNow") }
-    var googleDriveAutoBackupEnabled: String { text("googleDriveAutoBackupEnabled") }
-    var googleDriveRestoreConfirmationTitle: String { text("googleDriveRestoreConfirmationTitle") }
-    var googleDriveRestoreConfirmationMessage: String { text("googleDriveRestoreConfirmationMessage") }
-    var googleDriveDisconnectConfirmationTitle: String { text("googleDriveDisconnectConfirmationTitle") }
-    var googleDriveDisconnectConfirmationMessage: String { text("googleDriveDisconnectConfirmationMessage") }
 
     func budgetTitle(for budgetID: BudgetID) -> String {
         switch budgetID {
@@ -406,8 +387,13 @@ struct UIStrings {
             if matchesDefaultTitle(section.title, variants: ["Расходы", "Expenses"]) {
                 return text("sectionExpenses")
             }
-            if section.icon == "person.crop.circle", matchesDefaultTitle(section.title, variants: ["Зарплата", "Salary"]) {
-                return salary
+            if section.icon == "person.crop.circle" {
+                if matchesDefaultTitle(section.title, variants: ["Зарплата", "Salary"]) { return salary }
+                let parts = section.title.split(separator: " ")
+                if parts.count == 2, Int(parts[1]) != nil,
+                   matchesDefaultTitle(String(parts[0]), variants: ["Зарплата", "Salary"]) {
+                    return salary + " " + parts[1]
+                }
             }
         }
 
